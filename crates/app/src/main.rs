@@ -1,5 +1,6 @@
 mod app;
 mod icons;
+mod server;
 mod theme;
 mod ui;
 mod widgets;
@@ -9,19 +10,40 @@ use aether_platform::configure_wayland_and_vulkan;
 use app::AetherApp;
 use iced::Size;
 
-fn load_system_arabic_fonts() -> Vec<Vec<u8>> {
-    let candidates = [
+fn load_system_fonts() -> (Vec<Vec<u8>>, bool) {
+    let sf_candidates = [
+        "/home/march/.local/share/fonts/SF-Pro/SFPRODISPLAYREGULAR.OTF",
+        "/home/march/.local/share/fonts/SF-Pro/SFPRODISPLAYMEDIUM.OTF",
+        "/home/march/.local/share/fonts/SF-Pro/SFPRODISPLAYBOLD.OTF",
+        "/home/march/.local/share/fonts/SF-Pro/SFPRODISPLAYSEMIBOLDITALIC.OTF",
+        "/home/march/.local/share/fonts/SF-Pro/SFPRODISPLAYHEAVYITALIC.OTF",
+        "/home/march/.local/share/fonts/SF-Pro/SF-Arabic.ttf",
+    ];
+    let fallback_candidates = [
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Medium.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/noto/NotoSansArabic-Medium.ttf",
+        "/usr/share/fonts/noto/NotoSansArabic-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
     ];
     let mut loaded = Vec::new();
-    for path in candidates {
+    let mut has_sf = false;
+    for path in sf_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            if path.contains("SFPRODISPLAYREGULAR") {
+                has_sf = true;
+            }
+            loaded.push(bytes);
+        }
+    }
+    for path in fallback_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             loaded.push(bytes);
         }
     }
-    loaded
+    (loaded, has_sf)
 }
 
 pub fn main() -> iced::Result {
@@ -34,7 +56,23 @@ pub fn main() -> iced::Result {
         .init();
 
     let config = AppConfig::load();
+
+    // Headless LAN Manga Server mode: `aetherview --serve [--port <N>]`
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--serve") {
+        let mut port = config.manga_server_port;
+        if let Some(pos) = args.iter().position(|a| a == "--port") {
+            if let Some(p_val) = args.get(pos + 1).and_then(|s| s.parse::<u16>().ok()) {
+                port = p_val;
+            }
+        }
+        server::run_headless_server(port);
+        return Ok(());
+    }
+
     configure_wayland_and_vulkan(config.gpu_backend);
+
+    let (fonts, has_sf) = load_system_fonts();
 
     let mut app = iced::application(AetherApp::title, AetherApp::update, AetherApp::view)
         .subscription(AetherApp::subscription)
@@ -46,7 +84,11 @@ pub fn main() -> iced::Result {
         })
         .antialiasing(false);
 
-    for font_bytes in load_system_arabic_fonts() {
+    if has_sf {
+        app = app.default_font(theme::font_set_for(config.font_style).regular);
+    }
+
+    for font_bytes in fonts {
         app = app.font(font_bytes);
     }
 

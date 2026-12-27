@@ -28,6 +28,7 @@ pub struct TrackedFolder {
     pub folder_path: String,
     pub display_name: String,
     pub tracked: bool,
+    pub pinned: bool,
     pub last_chapter_key: Option<String>,
     pub last_chapter_title: Option<String>,
     pub last_page: usize,
@@ -38,8 +39,49 @@ pub struct TrackedFolder {
     pub chapters: HashMap<String, ChapterProgress>,
 }
 
-/// Converts a Unix timestamp into a human-friendly relative date label (e.g. `Today`, `Yesterday`,
-/// `3 days ago`, or `YYYY-MM-DD`).
+#[derive(Debug, Clone)]
+pub struct FinishedChapterSummary {
+    pub folder_path: String,
+    pub folder_name: String,
+    pub chapter_key: String,
+    pub chapter_title: String,
+    pub chapter_path: PathBuf,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResumeSeriesItem {
+    pub folder_path: String,
+    pub folder_name: String,
+    pub chapter_key: String,
+    pub chapter_title: String,
+    pub chapter_path: PathBuf,
+    pub page: usize,
+    pub total_pages: usize,
+    pub percent: u8,
+    pub updated_at: u64,
+    pub completed_count: usize,
+    pub total_chapters: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingHistoryEntry {
+    pub folder_key: String,
+    pub folder_name: String,
+    pub chapter_key: String,
+    pub chapter_title: String,
+    pub chapter_path: String,
+    pub page: usize,
+    pub total_pages: usize,
+    pub completed: bool,
+    pub read_at: u64,
+    pub thumb_file: Option<String>,
+}
+
+/// Converts a Unix timestamp into a human-friendly relative date label:
+/// `Just now`, `Xm ago`, `1 hour ago`..`6 hours ago`, `Today`, `Yesterday`,
+/// `X days ago`, `X week(s) ago`, `X month(s) ago`, `X year(s) ago`.
 pub fn format_relative_timestamp(unix_secs: u64, now_secs: u64) -> String {
     if unix_secs == 0 {
         return String::new();
@@ -49,25 +91,43 @@ pub fn format_relative_timestamp(unix_secs: u64, now_secs: u64) -> String {
         "Just now".into()
     } else if diff < 3600 {
         format!("{}m ago", diff / 60)
-    } else if diff < 86_400 && (now_secs / 86_400) == (unix_secs / 86_400) {
-        "Today".into()
-    } else if (now_secs / 86_400).saturating_sub(unix_secs / 86_400) == 1 {
-        "Yesterday".into()
-    } else if diff < 7 * 86_400 {
-        format!("{} days ago", (now_secs / 86_400).saturating_sub(unix_secs / 86_400).max(1))
+    } else if diff < 7 * 3600 {
+        let h = diff / 3600;
+        if h == 1 {
+            "1 hour ago".into()
+        } else {
+            format!("{} hours ago", h)
+        }
     } else {
-        // Howard Hinnant civil-from-days algorithm
-        let z = (unix_secs / 86_400) as i64 + 719_468;
-        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-        let doe = (z - era * 146_097) as u64;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = yoe as i64 + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let y = if m <= 2 { y + 1 } else { y };
-        format!("{:04}-{:02}-{:02}", y, m, d)
+        let days = (now_secs / 86_400).saturating_sub(unix_secs / 86_400);
+        if diff < 86_400 && days == 0 {
+            "Today".into()
+        } else if days <= 1 {
+            "Yesterday".into()
+        } else if days < 7 {
+            format!("{} days ago", days)
+        } else if days < 30 {
+            let w = days / 7;
+            if w == 1 {
+                "1 week ago".into()
+            } else {
+                format!("{} weeks ago", w)
+            }
+        } else if days < 365 {
+            let mo = days / 30;
+            if mo == 1 {
+                "1 month ago".into()
+            } else {
+                format!("{} months ago", mo)
+            }
+        } else {
+            let y = days / 365;
+            if y == 1 {
+                "1 year ago".into()
+            } else {
+                format!("{} years ago", y)
+            }
+        }
     }
 }
 
@@ -79,6 +139,7 @@ pub fn current_unix_secs() -> u64 {
 #[serde(default)]
 pub struct LibraryTracker {
     pub folders: HashMap<String, TrackedFolder>,
+    pub history: Vec<ReadingHistoryEntry>,
 }
 
 impl LibraryTracker {
@@ -86,6 +147,132 @@ impl LibraryTracker {
         AppConfig::project_dirs()
             .map(|d| d.data_local_dir().join("library_tracker.json"))
             .unwrap_or_else(|| PathBuf::from("aetherview_tracker.json"))
+    }
+
+    pub fn history_thumbs_dir() -> PathBuf {
+        AppConfig::project_dirs()
+            .map(|d| d.data_local_dir().join("history_thumbs"))
+            .unwrap_or_else(|| PathBuf::from("aetherview_history_thumbs"))
+    }
+
+    pub fn upsert_history_entry(
+        &mut self,
+        dir: &Path,
+        entry_path: &Path,
+        page: usize,
+        total_pages: usize,
+        completed: bool,
+        read_at: u64,
+        thumb_file: Option<String>,
+    ) {
+        let folder_key = Self::canonical_folder_key(dir);
+        let folder_name = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| folder_key.clone());
+        let chapter_key = Self::chapter_key(entry_path);
+        let chapter_title = entry_path
+            .file_stem()
+            .or_else(|| entry_path.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| chapter_key.clone());
+        let chapter_path = entry_path.to_string_lossy().to_string();
+
+        if let Some(existing) = self
+            .history
+            .iter_mut()
+            .find(|h| h.folder_key == folder_key && h.chapter_key == chapter_key)
+        {
+            existing.folder_name = folder_name;
+            existing.chapter_title = chapter_title;
+            existing.chapter_path = chapter_path;
+            existing.page = page;
+            if total_pages > 0 {
+                existing.total_pages = total_pages;
+            }
+            existing.completed = existing.completed || completed;
+            if read_at >= existing.read_at {
+                existing.read_at = read_at;
+            }
+            if thumb_file.is_some() {
+                existing.thumb_file = thumb_file;
+            }
+        } else {
+            self.history.push(ReadingHistoryEntry {
+                folder_key,
+                folder_name,
+                chapter_key,
+                chapter_title,
+                chapter_path,
+                page,
+                total_pages,
+                completed,
+                read_at,
+                thumb_file,
+            });
+        }
+
+        self.history.sort_by(|a, b| b.read_at.cmp(&a.read_at));
+        if self.history.len() > 5000 {
+            self.history.truncate(5000);
+        }
+    }
+
+    pub fn set_history_thumb(&mut self, folder_key: &str, chapter_key: &str, thumb_file: String) -> bool {
+        if let Some(entry) = self
+            .history
+            .iter_mut()
+            .find(|h| h.folder_key == folder_key && h.chapter_key == chapter_key)
+        {
+            if entry.thumb_file.as_deref() != Some(thumb_file.as_str()) {
+                entry.thumb_file = Some(thumb_file);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn backfill_history_from_roots(&mut self, roots: &[PathBuf]) -> bool {
+        let mut to_add: Vec<(PathBuf, PathBuf, usize, usize, bool, u64)> = Vec::new();
+        for folder in self.folders.values() {
+            if !folder.tracked {
+                continue;
+            }
+            let dir = Path::new(&folder.folder_path);
+            if !roots.is_empty() && !crate::find_sync::is_under_manga_root(dir, roots) {
+                continue;
+            }
+            for (ch_key, ch) in &folder.chapters {
+                if !ch.completed && ch.page == 0 && ch.total_pages == 0 {
+                    continue;
+                }
+                let already = self
+                    .history
+                    .iter()
+                    .any(|h| h.folder_key == folder.folder_path && h.chapter_key == *ch_key);
+                if !already {
+                    to_add.push((
+                        dir.to_path_buf(),
+                        dir.join(ch_key),
+                        ch.page,
+                        ch.total_pages,
+                        ch.completed,
+                        ch.updated_at.max(folder.updated_at),
+                    ));
+                }
+            }
+        }
+        let changed = !to_add.is_empty();
+        for (dir, ch_path, page, total, completed, ts) in to_add {
+            self.upsert_history_entry(&dir, &ch_path, page, total, completed, ts, None);
+        }
+        changed
+    }
+
+    pub fn history_sorted(&self) -> Vec<ReadingHistoryEntry> {
+        let mut out = self.history.clone();
+        out.sort_by(|a, b| b.read_at.cmp(&a.read_at));
+        out
     }
 
     pub fn canonical_folder_key(dir: &Path) -> String {
@@ -144,6 +331,226 @@ impl LibraryTracker {
     pub fn is_folder_tracked(&self, dir: &Path) -> bool {
         let key = Self::canonical_folder_key(dir);
         self.folders.get(&key).map(|f| f.tracked).unwrap_or(false)
+    }
+
+    pub fn ensure_tracked_folder(&mut self, dir: &Path) -> &mut TrackedFolder {
+        let key = Self::canonical_folder_key(dir);
+        let display_name = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| key.clone());
+        let entry = self
+            .folders
+            .entry(key.clone())
+            .or_insert_with(|| TrackedFolder {
+                folder_path: key,
+                display_name: display_name.clone(),
+                tracked: true,
+                ..Default::default()
+            });
+        entry.display_name = display_name;
+        entry.tracked = true;
+        entry
+    }
+
+    pub fn is_folder_pinned(&self, dir: &Path) -> bool {
+        let key = Self::canonical_folder_key(dir);
+        self.folders.get(&key).map(|f| f.pinned).unwrap_or(false)
+    }
+
+    pub fn toggle_pin_folder(&mut self, dir: &Path) -> bool {
+        let key = Self::canonical_folder_key(dir);
+        let display_name = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| key.clone());
+        let entry = self
+            .folders
+            .entry(key.clone())
+            .or_insert_with(|| TrackedFolder {
+                folder_path: key,
+                display_name: display_name.clone(),
+                tracked: true,
+                pinned: false,
+                ..Default::default()
+            });
+        entry.display_name = display_name;
+        entry.pinned = !entry.pinned;
+        if entry.pinned {
+            entry.tracked = true;
+        }
+        entry.updated_at = now_unix_secs();
+        entry.pinned
+    }
+
+    pub fn pinned_folders_sorted(&self) -> Vec<TrackedFolder> {
+        let mut out: Vec<TrackedFolder> = self
+            .folders
+            .values()
+            .filter(|f| f.pinned && Path::new(&f.folder_path).is_dir())
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.display_name.cmp(&b.display_name))
+        });
+        out
+    }
+
+    pub fn last_finished_chapters(&self, limit: usize) -> Vec<FinishedChapterSummary> {
+        self.last_finished_chapters_in_roots(&[], limit)
+    }
+
+    pub fn last_finished_chapters_in_roots(
+        &self,
+        roots: &[PathBuf],
+        limit: usize,
+    ) -> Vec<FinishedChapterSummary> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut items = Vec::new();
+        for folder in self.folders.values() {
+            if !folder.tracked {
+                continue;
+            }
+            let dir = Path::new(&folder.folder_path);
+            if !dir.is_dir() {
+                continue;
+            }
+            if !roots.is_empty() && !crate::find_sync::is_under_manga_root(dir, roots) {
+                continue;
+            }
+            for (ch_key, ch) in &folder.chapters {
+                if !ch.completed {
+                    continue;
+                }
+                let chapter_path = dir.join(ch_key);
+                if !chapter_path.is_file() {
+                    continue;
+                }
+                let chapter_title = Path::new(ch_key)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| ch_key.clone());
+                items.push(FinishedChapterSummary {
+                    folder_path: folder.folder_path.clone(),
+                    folder_name: folder.display_name.clone(),
+                    chapter_key: ch_key.clone(),
+                    chapter_title,
+                    chapter_path,
+                    updated_at: ch.updated_at,
+                });
+            }
+        }
+        items.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.chapter_key.cmp(&a.chapter_key))
+        });
+        items.truncate(limit);
+        items
+    }
+
+    /// Returns one resume entry per manga that currently has an in-progress chapter.
+    pub fn in_progress_resume_items(&self) -> Vec<ResumeSeriesItem> {
+        self.in_progress_resume_items_in_roots(&[])
+    }
+
+    pub fn in_progress_resume_items_in_roots(&self, roots: &[PathBuf]) -> Vec<ResumeSeriesItem> {
+        let mut out = Vec::new();
+        for folder in self.folders.values() {
+            if !folder.tracked {
+                continue;
+            }
+            let dir = Path::new(&folder.folder_path);
+            if !dir.is_dir() {
+                continue;
+            }
+            if !roots.is_empty() && !crate::find_sync::is_under_manga_root(dir, roots) {
+                continue;
+            }
+            let completed_count = folder.chapters.values().filter(|c| c.completed).count();
+            let total_chapters = folder.cached_total_chapters.max(folder.chapters.len());
+
+            // Prefer folder's last_chapter_key if it exists and is not completed
+            let mut chosen: Option<(String, usize, usize, u64)> = None;
+            if let Some(last_key) = &folder.last_chapter_key {
+                let p = dir.join(last_key);
+                if p.exists() {
+                    if let Some(ch) = folder.chapters.get(last_key) {
+                        if !ch.completed {
+                            chosen = Some((
+                                last_key.clone(),
+                                ch.page,
+                                ch.total_pages,
+                                ch.updated_at.max(folder.updated_at),
+                            ));
+                        }
+                    } else if folder.last_page > 0 || folder.last_total_pages > 0 {
+                        chosen = Some((
+                            last_key.clone(),
+                            folder.last_page,
+                            folder.last_total_pages,
+                            folder.updated_at,
+                        ));
+                    }
+                }
+            }
+
+            // Fallback: most recently updated non-completed chapter with progress
+            if chosen.is_none() {
+                let mut best: Option<(String, usize, usize, u64)> = None;
+                for (ch_key, ch) in &folder.chapters {
+                    if ch.completed || (ch.page == 0 && ch.total_pages == 0) {
+                        continue;
+                    }
+                    let p = dir.join(ch_key);
+                    if !p.exists() {
+                        continue;
+                    }
+                    if best
+                        .as_ref()
+                        .map(|(_, _, _, ts)| ch.updated_at > *ts)
+                        .unwrap_or(true)
+                    {
+                        best = Some((ch_key.clone(), ch.page, ch.total_pages, ch.updated_at));
+                    }
+                }
+                chosen = best;
+            }
+
+            if let Some((ch_key, page, total_pages, updated_at)) = chosen {
+                let chapter_path = dir.join(&ch_key);
+                let chapter_title = Path::new(&ch_key)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| ch_key.clone());
+                let percent = if total_pages > 0 {
+                    (((page + 1).min(total_pages) as f32 / total_pages as f32) * 100.0)
+                        .round()
+                        .clamp(1.0, 99.0) as u8
+                } else {
+                    0
+                };
+                out.push(ResumeSeriesItem {
+                    folder_path: folder.folder_path.clone(),
+                    folder_name: folder.display_name.clone(),
+                    chapter_key: ch_key,
+                    chapter_title,
+                    chapter_path,
+                    page,
+                    total_pages,
+                    percent,
+                    updated_at,
+                    completed_count,
+                    total_chapters,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
     }
 
     pub fn toggle_track_folder(&mut self, dir: &Path) -> bool {
@@ -214,16 +621,29 @@ impl LibraryTracker {
         ch.completed = was_completed || force_completed || hit_end;
         ch.updated_at = ts;
 
+        let completed_now = ch.completed;
+        let total_now = ch.total_pages;
+
         folder.last_chapter_key = Some(ch_key);
         folder.last_chapter_title = entry_path
             .file_stem()
             .or_else(|| entry_path.file_name())
             .map(|s| s.to_string_lossy().to_string());
         folder.last_page = clamped_page;
-        folder.last_total_pages = ch.total_pages;
+        folder.last_total_pages = total_now;
         folder.updated_at = ts;
 
-        !was_completed && ch.completed
+        self.upsert_history_entry(
+            dir,
+            entry_path,
+            clamped_page,
+            total_now,
+            completed_now,
+            ts,
+            None,
+        );
+
+        !was_completed && completed_now
     }
 
     pub fn set_folder_zoom(&mut self, dir: &Path, zoom: f32) {
@@ -277,10 +697,17 @@ impl LibraryTracker {
             return false;
         }
         let ch_key = Self::chapter_key(entry_path);
+        let ts = now_unix_secs();
         let ch = folder.chapters.entry(ch_key).or_default();
         ch.completed = !ch.completed;
-        ch.updated_at = now_unix_secs();
-        ch.completed
+        ch.updated_at = ts;
+        let new_completed = ch.completed;
+        let pg = ch.page;
+        let tot = ch.total_pages;
+        if new_completed {
+            self.upsert_history_entry(dir, entry_path, pg, tot, true, ts, None);
+        }
+        new_completed
     }
 
     /// Computes `(completed_count, total_count)` against the current on-disk entries so adding
@@ -372,15 +799,68 @@ mod tests {
     }
 
     #[test]
+    fn pin_finished_and_resume_queries() {
+        let tmp_dir = std::env::temp_dir().join(format!("aether_pin_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let ch1 = tmp_dir.join("Ch 01.cbz");
+        let ch2 = tmp_dir.join("Ch 02.cbz");
+        let ch3 = tmp_dir.join("Ch 03.cbz");
+        let ch4 = tmp_dir.join("Ch 04.cbz");
+        let ch5 = tmp_dir.join("Ch 05.cbz");
+        for p in [&ch1, &ch2, &ch3, &ch4, &ch5] {
+            fs::write(p, b"cbz").unwrap();
+        }
+
+        let mut tracker = LibraryTracker::default();
+        assert!(!tracker.is_folder_pinned(&tmp_dir));
+        assert!(tracker.toggle_pin_folder(&tmp_dir));
+        assert!(tracker.is_folder_pinned(&tmp_dir));
+        assert!(tracker.is_folder_tracked(&tmp_dir));
+        assert_eq!(tracker.pinned_folders_sorted().len(), 1);
+
+        tracker.record_progress(&tmp_dir, &ch1, 19, 20, true);
+        tracker.record_progress(&tmp_dir, &ch2, 19, 20, true);
+        tracker.record_progress(&tmp_dir, &ch3, 19, 20, true);
+        tracker.record_progress(&tmp_dir, &ch4, 19, 20, true);
+        tracker.record_progress(&tmp_dir, &ch5, 8, 20, false);
+
+        // Limit strictly caps finished chapters
+        let fin3 = tracker.last_finished_chapters(3);
+        assert_eq!(fin3.len(), 3);
+
+        // One resume entry per manga
+        let res = tracker.in_progress_resume_items();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].chapter_key, "Ch 05.cbz");
+        assert_eq!(res[0].page, 8);
+        assert_eq!(res[0].total_pages, 20);
+        assert_eq!(res[0].percent, 45);
+
+        assert!(!tracker.toggle_pin_folder(&tmp_dir));
+        assert!(tracker.pinned_folders_sorted().is_empty());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
     fn relative_timestamp_formats_human_labels() {
         let day = 86_400;
         let base = 20_000 * day + 40_000;
         assert_eq!(format_relative_timestamp(base - 15, base), "Just now");
         assert_eq!(format_relative_timestamp(base - 300, base), "5m ago");
-        assert_eq!(format_relative_timestamp(base - 7200, base), "Today");
+        assert_eq!(format_relative_timestamp(base - 3600, base), "1 hour ago");
+        assert_eq!(format_relative_timestamp(base - 2 * 3600, base), "2 hours ago");
+        assert_eq!(format_relative_timestamp(base - 6 * 3600, base), "6 hours ago");
+        assert_eq!(format_relative_timestamp(base - 8 * 3600, base), "Today");
         assert_eq!(format_relative_timestamp(base - day, base), "Yesterday");
         assert_eq!(format_relative_timestamp(base - 3 * day, base), "3 days ago");
+        assert_eq!(format_relative_timestamp(base - 8 * day, base), "1 week ago");
+        assert_eq!(format_relative_timestamp(base - 16 * day, base), "2 weeks ago");
+        assert_eq!(format_relative_timestamp(base - 35 * day, base), "1 month ago");
+        assert_eq!(format_relative_timestamp(base - 95 * day, base), "3 months ago");
+        assert_eq!(format_relative_timestamp(base - 400 * day, base), "1 year ago");
+        assert_eq!(format_relative_timestamp(base - 800 * day, base), "2 years ago");
         assert_eq!(format_relative_timestamp(0, 0), "");
-        assert!(format_relative_timestamp(base - 30 * day, base).contains('-'));
     }
 }

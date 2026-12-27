@@ -5,7 +5,8 @@ pub mod messages;
 pub mod update;
 
 use crate::theme::{
-    resolve_iced_theme, rgb_to_hsv, UiPalette, HEADER_HEIGHT, LEFT_SIDEBAR_WIDTH, RIGHT_PANEL_WIDTH,
+    font_set_for, resolve_iced_theme, rgb_to_hsv, FontSet, UiPalette, HEADER_HEIGHT,
+    LEFT_SIDEBAR_WIDTH, RIGHT_PANEL_WIDTH,
 };
 use aether_archive::CbzDocument;
 use aether_core::{
@@ -23,8 +24,9 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::{Subscription, Task, Theme};
 use lru::LruCache;
 use messages::{
-    ActiveContentType, DocumentLayoutMode, EditorTab, LastReadingSession, LibraryEntry,
-    LibraryFilterMode, Message, SidebarTab,
+    ActiveContentType, ContextMenuState, DocumentLayoutMode, EditorTab, HomeCatalogFilter,
+    HomeTab, LastReadingSession, LibraryEntry, LibraryFilterMode, MangaWorkSummary, Message,
+    NavLocation, NewChapterBatch, NextUpItem, SidebarTab,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -39,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 pub struct AetherApp {
     pub config: AppConfig,
     pub palette: UiPalette,
+    pub font_set: FontSet,
     pub accent_hsv: (f32, f32, f32),
     pub show_settings_modal: bool,
     pub diagnostics: PlatformDiagnostics,
@@ -69,13 +72,43 @@ pub struct AetherApp {
     pub page_jump_input: String,
     pub page_jump_input_id: iced::widget::text_input::Id,
 
-    // Persistent Manga/Folder Reading Tracker & Home Shelf
+    // Persistent Manga/Folder Reading Tracker, Find Sync & Panels-Style Home Hub
+    pub anonymous_mode: bool,
     pub tracker: LibraryTracker,
     pub last_tracker_save: Instant,
     pub last_zoom_save: Instant,
     pub last_reading_session: Option<LastReadingSession>,
+    pub nav_back_stack: Vec<NavLocation>,
+    pub nav_forward_stack: Vec<NavLocation>,
+    pub is_replaying_nav: bool,
+    pub find_manga_roots: Vec<PathBuf>,
+    pub find_custom_posters: HashMap<String, PathBuf>,
+    pub find_favorites: HashSet<String>,
+    pub find_hidden: HashSet<String>,
+    pub home_tab: HomeTab,
+    pub home_selected_root: Option<PathBuf>,
+    pub home_catalog_filter: HomeCatalogFilter,
+    pub home_sidebar_collapsed: bool,
+    pub home_pinned_expanded: bool,
+    pub home_libraries_expanded: bool,
+    pub home_search_query: String,
+    pub history_search_query: String,
+    pub home_catalog: Vec<MangaWorkSummary>,
+    pub home_next_up: Vec<NextUpItem>,
+    pub home_new_chapters: Vec<NewChapterBatch>,
     pub home_series_covers: HashMap<String, (u32, u32, ImageHandle)>,
     pub home_inflight_covers: HashSet<String>,
+    pub home_chapter_covers: HashMap<PathBuf, (u32, u32, ImageHandle)>,
+    pub home_inflight_chapter_covers: HashSet<PathBuf>,
+    pub history_covers: HashMap<String, (u32, u32, ImageHandle)>,
+    pub history_inflight_covers: HashSet<String>,
+
+    // Minimalist LAN Manga Server state
+    pub manga_server_running: bool,
+    pub manga_server_url: String,
+    pub manga_server_error: Option<String>,
+    pub manga_server_notice: Option<String>,
+    pub manga_server_shutdown: Option<tokio::sync::watch::Sender<bool>>,
 
     // Core Subsystems
     pub scheduler: SharedScheduler,
@@ -89,9 +122,16 @@ pub struct AetherApp {
     pub current_library_index: Option<usize>,
     pub library_covers: LruCache<PathBuf, (u32, u32, ImageHandle)>,
     pub library_inflight_covers: HashSet<PathBuf>,
+    pub library_failed_covers: HashSet<PathBuf>,
+    pub library_select_mode: bool,
+    pub library_selected: HashSet<usize>,
+    pub library_selection_anchor: Option<usize>,
+    pub context_menu: Option<ContextMenuState>,
     pub library_cover_semaphore: Arc<Semaphore>,
     pub library_filter: String,
     pub library_filter_mode: LibraryFilterMode,
+    pub cached_filtered_library_indices: Vec<usize>,
+    pub last_scheduled_lib_range: Option<(usize, usize)>,
     pub library_scroll_y: f64,
     pub library_wheel_target_y: Option<f64>,
     pub library_vp_size: (f32, f32),
@@ -192,13 +232,14 @@ impl AetherApp {
         config.show_info_panel = false;
 
         let palette = UiPalette::from_config(config.ui_theme, config.accent_rgb);
+        let font_set = font_set_for(config.font_style);
         let accent_hsv = rgb_to_hsv(config.accent_rgb[0], config.accent_rgb[1], config.accent_rgb[2]);
 
         let diagnostics = PlatformDiagnostics::detect(config.gpu_backend);
         let scheduler = Arc::new(TaskScheduler::new());
-        let gpu_manager = Arc::new(GpuResourceManager::new(config.vram_limit_mb.min(1024)));
+        let gpu_manager = Arc::new(GpuResourceManager::new(config.vram_limit_mb.min(512)));
         let cache = Arc::new(aether_image::ImageCacheSystem::new(
-            config.memory_cache_limit_mb,
+            config.memory_cache_limit_mb.min(384),
             AppConfig::cache_dir_path(),
         ));
         let image_engine = Arc::new(ImageEngine::new(cache, config.max_image_dimension));
@@ -207,16 +248,36 @@ impl AetherApp {
             config.ocr_use_cuda,
         ));
 
-        let thumb_cap = NonZeroUsize::new(128).expect("non-zero thumb cache");
-        let cover_cap = NonZeroUsize::new(256).expect("non-zero cover cache");
-        let tracker = LibraryTracker::load();
+        let thumb_cap = NonZeroUsize::new(64).expect("non-zero thumb cache");
+        let cover_cap = NonZeroUsize::new(160).expect("non-zero cover cache");
+        let mut tracker = LibraryTracker::load();
+        let find_cfg = aether_core::load_find_manga_config();
+        let mut merged_roots = find_cfg.manga_roots.clone();
+        for r in &config.manga_root_folders {
+            let canon = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+            if canon.is_dir() && !merged_roots.contains(&canon) {
+                merged_roots.push(canon);
+            }
+        }
+        let mut tracker_dirty =
+            aether_core::merge_find_progress_into_tracker(&mut tracker, &merged_roots);
+        if tracker.backfill_history_from_roots(&merged_roots) {
+            tracker_dirty = true;
+        }
+        if tracker_dirty {
+            let _ = tracker.save();
+        }
+        let anonymous_mode = env::args().any(|a| a == "--anonymous");
+
+        let (find_favorites, find_hidden) = aether_core::load_find_favorites_and_hidden();
 
         let mut app = Self {
             palette,
+            font_set,
             accent_hsv,
             show_settings_modal: false,
             zoom_mode: ZoomMode::FitWindow,
-            cbz_direction: config.default_cbz_direction,
+            cbz_direction: aether_core::ReadingDirection::LeftToRight,
             diagnostics,
             show_diagnostics_modal: false,
             content_type: ActiveContentType::None,
@@ -240,12 +301,40 @@ impl AetherApp {
             page_jump_editing: false,
             page_jump_input: String::new(),
             page_jump_input_id: iced::widget::text_input::Id::new("aether_page_jump_input"),
+            anonymous_mode,
             tracker,
             last_tracker_save: Instant::now(),
             last_zoom_save: Instant::now(),
             last_reading_session: None,
+            nav_back_stack: Vec::new(),
+            nav_forward_stack: Vec::new(),
+            is_replaying_nav: false,
+            find_manga_roots: find_cfg.manga_roots,
+            find_custom_posters: find_cfg.custom_posters,
+            find_favorites,
+            find_hidden,
+            home_tab: HomeTab::ReadingNow,
+            home_selected_root: None,
+            home_catalog_filter: HomeCatalogFilter::All,
+            home_sidebar_collapsed: false,
+            home_pinned_expanded: true,
+            home_libraries_expanded: true,
+            home_search_query: String::new(),
+            history_search_query: String::new(),
+            home_catalog: Vec::new(),
+            home_next_up: Vec::new(),
+            home_new_chapters: Vec::new(),
             home_series_covers: HashMap::new(),
             home_inflight_covers: HashSet::new(),
+            home_chapter_covers: HashMap::new(),
+            home_inflight_chapter_covers: HashSet::new(),
+            history_covers: HashMap::new(),
+            history_inflight_covers: HashSet::new(),
+            manga_server_running: false,
+            manga_server_url: crate::server::lan_url(config.manga_server_port),
+            manga_server_error: None,
+            manga_server_notice: None,
+            manga_server_shutdown: None,
             scheduler,
             gpu_manager,
             image_engine,
@@ -255,9 +344,16 @@ impl AetherApp {
             current_library_index: None,
             library_covers: LruCache::new(cover_cap),
             library_inflight_covers: HashSet::new(),
-            library_cover_semaphore: Arc::new(Semaphore::new(4)),
+            library_failed_covers: HashSet::new(),
+            library_select_mode: false,
+            library_selected: HashSet::new(),
+            library_selection_anchor: None,
+            context_menu: None,
+            library_cover_semaphore: Arc::new(Semaphore::new(6)),
             library_filter: String::new(),
             library_filter_mode: LibraryFilterMode::All,
+            cached_filtered_library_indices: Vec::new(),
+            last_scheduled_lib_range: None,
             library_scroll_y: 0.0,
             library_wheel_target_y: None,
             library_vp_size: (config.window_width as f32, (config.window_height as f32 - HEADER_HEIGHT - 124.0).max(200.0)),
@@ -332,11 +428,21 @@ impl AetherApp {
             config,
         };
 
+        app.refresh_home_catalog();
+
         let cli_paths: Vec<PathBuf> = env::args()
             .skip(1)
+            .filter(|a| !a.starts_with("--"))
             .map(PathBuf::from)
             .filter(|p| p.exists() && p.file_name().and_then(|s| s.to_str()) != Some("View"))
             .collect();
+
+        let mut boot_tasks = Vec::new();
+        if app.config.manga_server_enabled
+            || app.config.manga_server_autostart == aether_core::ServerAutoStart::WithApp
+        {
+            boot_tasks.push(app.start_manga_server());
+        }
 
         if let Some(first) = cli_paths.first() {
             let task = if first.is_dir() {
@@ -344,11 +450,12 @@ impl AetherApp {
             } else {
                 app.load_path_command(first.clone())
             };
-            return (app, task);
+            boot_tasks.push(task);
+            return (app, Task::batch(boot_tasks));
         }
 
-        let home_task = app.schedule_home_tracked_covers();
-        (app, home_task)
+        boot_tasks.push(app.schedule_home_tracked_covers());
+        (app, Task::batch(boot_tasks))
     }
 
     pub fn sync_palette_and_save(&mut self) {
@@ -567,6 +674,12 @@ impl AetherApp {
             iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                 Some(Message::MouseMovedOnWindow(position.x, position.y))
             }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Back | iced::mouse::Button::Other(8),
+            )) => Some(Message::NavigateBack),
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Forward | iced::mouse::Button::Other(9),
+            )) => Some(Message::NavigateForward),
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
                 if status == iced::event::Status::Ignored =>
             {
@@ -578,6 +691,16 @@ impl AetherApp {
                     )
                 {
                     return Some(Message::ToggleSettingsModal);
+                }
+                if modifiers.command()
+                    && !modifiers.alt()
+                    && !modifiers.shift()
+                    && matches!(
+                        key.as_ref(),
+                        iced::keyboard::Key::Character("a") | iced::keyboard::Key::Character("A")
+                    )
+                {
+                    return Some(Message::LibrarySelectAll);
                 }
                 if !modifiers.command() && !modifiers.alt() {
                     match key.as_ref() {

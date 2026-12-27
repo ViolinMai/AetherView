@@ -8,7 +8,6 @@ use crate::theme::{
 };
 use crate::ui::{tip, u_text};
 use crate::widgets::thumb_list::VirtualThumbList;
-use aether_core::ReadingDirection;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, horizontal_space, row, scrollable, text_input, tooltip, Column,
@@ -24,17 +23,25 @@ impl AetherApp {
             _ => self.view_image_directory_sidebar(p),
         };
 
-        container(content)
-            .width(Length::Fixed(LEFT_SIDEBAR_WIDTH))
-            .height(Length::Fill)
-            .style(sidebar_style(p))
-            .padding(Padding {
-                top: HEADER_HEIGHT + 8.0,
-                right: 8.0,
-                bottom: 8.0,
-                left: 8.0,
-            })
-            .into()
+        iced::widget::row![
+            container(content)
+                .width(Length::Fixed(LEFT_SIDEBAR_WIDTH - 1.0))
+                .height(Length::Fill)
+                .style(sidebar_style(p))
+                .padding(Padding {
+                    top: HEADER_HEIGHT + 8.0,
+                    right: 8.0,
+                    bottom: 8.0,
+                    left: 8.0,
+                }),
+            container(horizontal_space())
+                .width(Length::Fixed(1.0))
+                .height(Length::Fill)
+                .style(crate::theme::hairline_style(p)),
+        ]
+        .width(Length::Fixed(LEFT_SIDEBAR_WIDTH))
+        .height(Length::Fill)
+        .into()
     }
 
     fn chapter_nav_strip(&self, p: UiPalette) -> Option<Element<'_, Message>> {
@@ -358,11 +365,6 @@ impl AetherApp {
             return u_text("No CBZ loaded.").size(12).color(p.text_muted).into();
         };
 
-        let dir_label = match self.cbz_direction {
-            ReadingDirection::RightToLeft => "Direction: RTL (Manga)",
-            ReadingDirection::LeftToRight => "Direction: LTR (Western)",
-        };
-
         let thumbs = &self.doc_thumbs;
         let list = VirtualThumbList {
             item_count: cbz.page_count(),
@@ -388,13 +390,6 @@ impl AetherApp {
             u_text(format!("Comic Pages ({})", cbz.page_count()))
                 .size(12)
                 .color(p.text_primary),
-        )
-        .push(
-            button(u_text(dir_label).size(11))
-                .width(Length::Fill)
-                .padding([5, 8])
-                .style(accent_button_style(p))
-                .on_press(Message::ToggleReadingDirection),
         )
         .push(Element::from(list))
         .into()

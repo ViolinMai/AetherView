@@ -1,4 +1,4 @@
-use aether_core::{AppMode, DecodedFrame, UiThemePreset, ZoomMode};
+use aether_core::{AppMode, DecodedFrame, ServerAutoStart, UiFontStyle, UiThemePreset, ZoomMode};
 use aether_editing::{AspectRatioPreset, EditOperation, ExportFormatChoice, ResampleFilter};
 use aether_ocr::OcrDocumentResult;
 use aether_pdf::PdfSearchHit;
@@ -44,7 +44,6 @@ pub enum LibraryFilterMode {
 pub struct LastReadingSession {
     pub chapter_index: Option<usize>,
     pub path: PathBuf,
-    pub title: String,
     pub page_index: usize,
     pub total_pages: usize,
 }
@@ -56,9 +55,37 @@ pub struct LibraryEntry {
     pub chapter_badge: String,
     pub title: String,
     pub kind: LibraryItemKind,
+    pub file_size_bytes: u64,
     pub saved_page: Option<usize>,
     pub total_pages: Option<usize>,
     pub completed: bool,
+    pub is_new: bool,
+    pub is_favorite: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ContextMenuTarget {
+    Series(PathBuf),
+    Chapter(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct ContextMenuState {
+    pub pos: (f32, f32),
+    pub target: ContextMenuTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavLocation {
+    Home {
+        tab: HomeTab,
+        selected_root: Option<PathBuf>,
+    },
+    Library(PathBuf),
+    File {
+        folder: Option<PathBuf>,
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +127,60 @@ pub enum SidebarTab {
     Search,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HomeTab {
+    #[default]
+    ReadingNow,
+    Favorites,
+    Search,
+    AllManga,
+    History,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewChapterBatch {
+    pub folder_path: PathBuf,
+    pub folder_name: String,
+    pub latest_chapter_path: PathBuf,
+    pub badge: String,
+    pub headline: String,
+    pub newest_ts: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NextUpItem {
+    pub folder_path: PathBuf,
+    pub folder_name: String,
+    pub chapter_path: PathBuf,
+    pub chapter_title: String,
+    pub last_finished_title: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HomeCatalogFilter {
+    #[default]
+    All,
+    Pinned,
+    InProgress,
+    Unread,
+}
+
+#[derive(Debug, Clone)]
+pub struct MangaWorkSummary {
+    pub folder_path: PathBuf,
+    pub folder_key: String,
+    pub display_name: String,
+    pub root_label: String,
+    pub pinned: bool,
+    pub completed_count: usize,
+    pub total_chapters: usize,
+    pub updated_at: u64,
+    pub has_in_progress: bool,
+    pub is_favorite: bool,
+    pub custom_poster: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     // Files & Directories
@@ -110,6 +191,30 @@ pub enum Message {
 
     // Folder Library & Chapter Navigation (CBZ / PDF / Image Folders)
     GoHome,
+    RefreshHomeLibrary,
+    SetHomeTab(HomeTab),
+    SelectMangaRoot(Option<PathBuf>),
+    SetHomeCatalogFilter(HomeCatalogFilter),
+    ToggleHomeSidebar,
+    ToggleHomePinnedExpanded,
+    ToggleHomeLibrariesExpanded,
+    HomeSearchChanged(String),
+    HistorySearchChanged(String),
+    TogglePinFolder(PathBuf),
+    AddMangaRootFolder,
+    MangaRootFolderSelected(Option<PathBuf>),
+    RemoveMangaRootFolder(PathBuf),
+    OpenChapterDirect {
+        folder_path: PathBuf,
+        chapter_path: PathBuf,
+    },
+    HomeChapterCoverReady {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Bytes,
+    },
+    HomeChapterCoverFailed(PathBuf),
     OpenTrackedSeries {
         folder_path: PathBuf,
         resume_directly: bool,
@@ -122,12 +227,51 @@ pub enum Message {
         rgba: Bytes,
     },
     HomeSeriesCoverFailed(String),
+    HistoryThumbSaved {
+        folder_key: String,
+        chapter_key: String,
+        thumb_file: String,
+    },
+    HistoryCoverReady {
+        thumb_file: String,
+        width: u32,
+        height: u32,
+        rgba: Bytes,
+    },
+    HistoryCoverFailed(String),
     ReturnToLibrary,
     ResumeReading,
     ToggleTrackCurrentFolder,
     ToggleChapterRead(usize),
     SetLibraryFilterMode(LibraryFilterMode),
     OpenLibraryItem(usize),
+    ToggleLibrarySelectMode,
+    LibrarySelectItem {
+        entry_index: usize,
+        ctrl: bool,
+        shift: bool,
+    },
+    LibrarySelectAll,
+    LibraryClearSelection,
+    OpenChapterContextMenu {
+        entry_index: usize,
+        shift: bool,
+        x: f32,
+        y: f32,
+    },
+    OpenSeriesContextMenu {
+        folder_path: PathBuf,
+    },
+    CloseContextMenu,
+    ContextMarkChapterRead {
+        entry_index: usize,
+        completed: bool,
+    },
+    ContextMarkSelectedRead(bool),
+    ContextToggleFavorite(PathBuf),
+    ContextHidePaths(Vec<PathBuf>),
+    ContextDeleteChapters(Vec<PathBuf>),
+    ContextOpenInFileManager(PathBuf),
     LibraryFilterChanged(String),
     LibraryScrollWheel(f64),
     LibraryScrollToY(f64),
@@ -169,12 +313,28 @@ pub enum Message {
     // Theme & Appearance Settings (Ctrl+Alt+S)
     ToggleSettingsModal,
     SetUiTheme(UiThemePreset),
+    SetFontStyle(UiFontStyle),
     SetAccentRgb([u8; 3]),
     SetAccentHsv { h: f32, s: f32, v: f32 },
     SetAccentR(u8),
     SetAccentG(u8),
     SetAccentB(u8),
     ResetAppearance,
+
+    // Minimalist LAN Manga Server
+    ToggleMangaServer,
+    StopMangaServer,
+    RestartMangaServer,
+    ClearMangaServerPort,
+    PickFreeMangaServerPort,
+    SetMangaServerPort(u16),
+    SetServerAutoStart(ServerAutoStart),
+    CopyMangaServerUrl,
+    MangaServerStatusChanged {
+        running: bool,
+        url: String,
+        error: Option<String>,
+    },
 
     // Image Decoding Lifecycle
     FullImageDecoded {
@@ -189,6 +349,8 @@ pub enum Message {
     },
 
     // Navigation, Modes & Global Chrome
+    NavigateBack,
+    NavigateForward,
     NextItem,
     PrevItem,
     SelectIndex(usize),

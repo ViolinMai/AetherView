@@ -1,32 +1,94 @@
-use aether_core::UiThemePreset;
+use aether_core::{UiFontStyle, UiThemePreset};
+use iced::font::{Family, Stretch, Style as FontStyle, Weight};
 use iced::widget::{button, container};
-use iced::{Background, Border, Color, Shadow, Theme, Vector};
+use iced::{Background, Border, Color, Font, Shadow, Theme, Vector};
 
 pub const HEADER_HEIGHT: f32 = 42.0;
+pub const TOP_SCRIM_HEIGHT: f32 = 76.0;
 pub const LEFT_SIDEBAR_WIDTH: f32 = 240.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 296.0;
 
+pub const FONT_REGULAR: Font = Font {
+    family: Family::Name("SF Pro Display"),
+    weight: Weight::Normal,
+    stretch: Stretch::Normal,
+    style: FontStyle::Normal,
+};
+
+pub const FONT_MEDIUM: Font = Font {
+    family: Family::Name("SF Pro Display"),
+    weight: Weight::Medium,
+    stretch: Stretch::Normal,
+    style: FontStyle::Normal,
+};
+
+pub const FONT_SEMIBOLD_ITALIC: Font = Font {
+    family: Family::Name("SF Pro Display"),
+    weight: Weight::Semibold,
+    stretch: Stretch::Normal,
+    style: FontStyle::Normal,
+};
+
+pub const FONT_BOLD: Font = Font {
+    family: Family::Name("SF Pro Display"),
+    weight: Weight::Bold,
+    stretch: Stretch::Normal,
+    style: FontStyle::Normal,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct FontSet {
+    pub regular: Font,
+    pub medium: Font,
+    pub semibold: Font,
+    pub bold: Font,
+}
+
+pub fn font_set_for(style: UiFontStyle) -> FontSet {
+    match style {
+        UiFontStyle::SfPro => FontSet {
+            regular: FONT_REGULAR,
+            medium: FONT_MEDIUM,
+            semibold: FONT_BOLD,
+            bold: FONT_BOLD,
+        },
+        UiFontStyle::SfItalic => FontSet {
+            regular: FONT_SEMIBOLD_ITALIC,
+            medium: FONT_SEMIBOLD_ITALIC,
+            semibold: FONT_SEMIBOLD_ITALIC,
+            bold: FONT_SEMIBOLD_ITALIC,
+        },
+        UiFontStyle::Hybrid => FontSet {
+            regular: FONT_REGULAR,
+            medium: FONT_MEDIUM,
+            semibold: FONT_SEMIBOLD_ITALIC,
+            bold: FONT_SEMIBOLD_ITALIC,
+        },
+    }
+}
+
 pub const ACCENT_SWATCHES: [(&str, [u8; 3]); 8] = [
-    ("Violet", [139, 92, 246]),
-    ("Emerald", [16, 185, 129]),
-    ("Rose", [244, 63, 94]),
-    ("Amber", [245, 158, 11]),
-    ("Cyan", [6, 182, 212]),
-    ("Crimson", [225, 29, 72]),
-    ("Coral", [249, 115, 22]),
-    ("Silver", [148, 163, 184]),
+    ("Blue", [10, 132, 255]),
+    ("Emerald", [48, 209, 88]),
+    ("Rose", [255, 55, 95]),
+    ("Amber", [255, 159, 10]),
+    ("Cyan", [100, 210, 255]),
+    ("Indigo", [94, 92, 230]),
+    ("Coral", [255, 105, 97]),
+    ("Silver", [142, 142, 147]),
 ];
 
 #[derive(Debug, Clone, Copy)]
 pub struct UiPalette {
     pub bg_canvas: Color,
-    pub bg_bar: Color,
     pub bg_sidebar: Color,
+    pub bg_grouped: Color,
     pub bg_card: Color,
     pub bg_card_hover: Color,
+    pub bg_selected: Color,
     pub bg_pill: Color,
-    pub bg_pill_hover: Color,
     pub border: Color,
+    pub divider: Color,
     pub text_primary: Color,
     pub text_muted: Color,
     pub accent: Color,
@@ -66,36 +128,18 @@ impl UiPalette {
         };
 
         match preset {
-            UiThemePreset::Midnight => Self {
-                bg_canvas: Color::from_rgb8(13, 14, 17),
-                bg_bar: Color::from_rgba8(18, 19, 25, 0.92),
-                bg_sidebar: Color::from_rgb8(19, 20, 25),
-                bg_card: Color::from_rgb8(26, 28, 35),
-                bg_card_hover: Color::from_rgb8(36, 39, 49),
-                bg_pill: Color::from_rgba8(20, 22, 29, 0.90),
-                bg_pill_hover: Color::from_rgba8(44, 48, 60, 0.94),
-                border: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-                text_primary: Color::from_rgb8(232, 236, 245),
-                text_muted: Color::from_rgb8(148, 160, 180),
-                accent,
-                accent_hover,
-                accent_pressed,
-                accent_border,
-                accent_soft,
-                accent_text,
-                is_light: false,
-            },
-            UiThemePreset::Obsidian => Self {
+            UiThemePreset::Midnight | UiThemePreset::Obsidian => Self {
                 bg_canvas: Color::BLACK,
-                bg_bar: Color::from_rgba8(10, 10, 12, 0.94),
-                bg_sidebar: Color::from_rgb8(10, 10, 12),
-                bg_card: Color::from_rgb8(18, 18, 22),
-                bg_card_hover: Color::from_rgb8(28, 28, 34),
-                bg_pill: Color::from_rgba8(14, 14, 18, 0.92),
-                bg_pill_hover: Color::from_rgba8(34, 34, 42, 0.96),
-                border: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
-                text_primary: Color::from_rgb8(242, 244, 248),
-                text_muted: Color::from_rgb8(146, 150, 162),
+                bg_sidebar: Color::BLACK,
+                bg_grouped: Color::from_rgb8(28, 28, 30),
+                bg_card: Color::from_rgb8(28, 28, 30),
+                bg_card_hover: Color::from_rgb8(44, 44, 46),
+                bg_selected: Color::from_rgb8(58, 58, 60),
+                bg_pill: Color::from_rgba8(28, 28, 30, 0.92),
+                border: Color::TRANSPARENT,
+                divider: Color::from_rgb8(36, 36, 38),
+                text_primary: Color::WHITE,
+                text_muted: Color::from_rgb8(142, 142, 147),
                 accent,
                 accent_hover,
                 accent_pressed,
@@ -105,16 +149,17 @@ impl UiPalette {
                 is_light: false,
             },
             UiThemePreset::Graphite => Self {
-                bg_canvas: Color::from_rgb8(26, 26, 28),
-                bg_bar: Color::from_rgba8(32, 32, 35, 0.93),
-                bg_sidebar: Color::from_rgb8(31, 31, 34),
-                bg_card: Color::from_rgb8(40, 40, 44),
-                bg_card_hover: Color::from_rgb8(50, 50, 55),
-                bg_pill: Color::from_rgba8(36, 36, 40, 0.92),
-                bg_pill_hover: Color::from_rgba8(58, 58, 64, 0.95),
-                border: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-                text_primary: Color::from_rgb8(236, 236, 238),
-                text_muted: Color::from_rgb8(162, 162, 170),
+                bg_canvas: Color::from_rgb8(22, 22, 25),
+                bg_sidebar: Color::from_rgb8(26, 26, 29),
+                bg_grouped: Color::from_rgb8(36, 36, 41),
+                bg_card: Color::from_rgb8(38, 38, 43),
+                bg_card_hover: Color::from_rgb8(49, 49, 55),
+                bg_selected: Color::from_rgb8(64, 64, 70),
+                bg_pill: Color::from_rgba8(34, 34, 39, 0.93),
+                border: Color::TRANSPARENT,
+                divider: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                text_primary: Color::from_rgb8(238, 238, 242),
+                text_muted: Color::from_rgb8(158, 158, 168),
                 accent,
                 accent_hover,
                 accent_pressed,
@@ -124,16 +169,17 @@ impl UiPalette {
                 is_light: false,
             },
             UiThemePreset::Nord => Self {
-                bg_canvas: Color::from_rgb8(36, 41, 51),
-                bg_bar: Color::from_rgba8(46, 52, 64, 0.93),
-                bg_sidebar: Color::from_rgb8(46, 52, 64),
-                bg_card: Color::from_rgb8(59, 66, 82),
+                bg_canvas: Color::from_rgb8(34, 39, 49),
+                bg_sidebar: Color::from_rgb8(40, 46, 58),
+                bg_grouped: Color::from_rgb8(52, 59, 74),
+                bg_card: Color::from_rgb8(56, 63, 79),
                 bg_card_hover: Color::from_rgb8(67, 76, 94),
-                bg_pill: Color::from_rgba8(46, 52, 64, 0.92),
-                bg_pill_hover: Color::from_rgba8(76, 86, 106, 0.95),
-                border: Color::from_rgba(0.85, 0.87, 0.91, 0.14),
+                bg_selected: Color::from_rgb8(76, 86, 106),
+                bg_pill: Color::from_rgba8(46, 52, 64, 0.94),
+                border: Color::TRANSPARENT,
+                divider: Color::from_rgba(0.85, 0.87, 0.91, 0.09),
                 text_primary: Color::from_rgb8(236, 239, 244),
-                text_muted: Color::from_rgb8(166, 178, 198),
+                text_muted: Color::from_rgb8(164, 176, 196),
                 accent,
                 accent_hover,
                 accent_pressed,
@@ -143,15 +189,16 @@ impl UiPalette {
                 is_light: false,
             },
             UiThemePreset::Light => Self {
-                bg_canvas: Color::from_rgb8(242, 244, 248),
-                bg_bar: Color::from_rgba8(255, 255, 255, 0.94),
-                bg_sidebar: Color::from_rgb8(250, 251, 253),
-                bg_card: Color::from_rgb8(255, 255, 255),
+                bg_canvas: Color::from_rgb8(244, 245, 248),
+                bg_sidebar: Color::from_rgb8(249, 250, 252),
+                bg_grouped: Color::WHITE,
+                bg_card: Color::WHITE,
                 bg_card_hover: Color::from_rgb8(238, 241, 247),
-                bg_pill: Color::from_rgba8(255, 255, 255, 0.94),
-                bg_pill_hover: Color::from_rgba8(232, 236, 244, 0.96),
-                border: Color::from_rgba(0.06, 0.09, 0.16, 0.12),
-                text_primary: Color::from_rgb8(24, 28, 38),
+                bg_selected: Color::from_rgb8(229, 229, 234),
+                bg_pill: Color::from_rgba8(255, 255, 255, 0.95),
+                border: Color::from_rgba(0.06, 0.09, 0.16, 0.075),
+                divider: Color::from_rgba(0.06, 0.09, 0.16, 0.09),
+                text_primary: Color::from_rgb8(22, 26, 36),
                 text_muted: Color::from_rgb8(100, 110, 128),
                 accent,
                 accent_hover,
@@ -230,31 +277,163 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
 }
 
 pub fn top_bar_style(p: UiPalette) -> impl Fn(&Theme) -> container::Style {
-    move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(p.bg_bar)),
-        border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.is_light { 0.12 } else { 0.42 }),
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 12.0,
-        },
-        ..Default::default()
+    move |_theme: &Theme| {
+        let grad = if p.is_light {
+            iced::gradient::Linear::new(iced::Radians::PI)
+                .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.62))
+                .add_stop(0.55, Color::from_rgba(0.0, 0.0, 0.0, 0.28))
+                .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.0))
+        } else {
+            iced::gradient::Linear::new(iced::Radians::PI)
+                .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.82))
+                .add_stop(0.55, Color::from_rgba(0.0, 0.0, 0.0, 0.42))
+                .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.0))
+        };
+        container::Style {
+            background: Some(Background::Gradient(iced::Gradient::Linear(grad))),
+            border: Border::default(),
+            shadow: Shadow::default(),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn scrim_icon_button_style(
+    active: bool,
+    gold_tint: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let bg = if active {
+            match status {
+                button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.22))),
+                button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.28))),
+                _ => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))),
+            }
+        } else {
+            match status {
+                button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.24))),
+                _ => None,
+            }
+        };
+        button::Style {
+            background: bg,
+            text_color: if active && gold_tint {
+                Color::from_rgb8(255, 214, 10)
+            } else {
+                Color::WHITE
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn scrim_pill_button_style() -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let bg = match status {
+            button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+            button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.25),
+            _ => Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: Color::WHITE,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
     }
 }
 
 pub fn sidebar_style(p: UiPalette) -> impl Fn(&Theme) -> container::Style {
     move |_theme: &Theme| container::Style {
         background: Some(Background::Color(p.bg_sidebar)),
+        border: Border::default(),
+        ..Default::default()
+    }
+}
+
+pub fn hairline_style(p: UiPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(p.divider)),
+        border: Border::default(),
+        ..Default::default()
+    }
+}
+
+pub fn grouped_card_style(p: UiPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(p.bg_grouped)),
         border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 0.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 12.0.into(),
         },
         ..Default::default()
+    }
+}
+
+pub fn menu_row_style(
+    p: UiPalette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let bg = if active {
+            Some(Background::Color(p.bg_selected))
+        } else if matches!(status, button::Status::Hovered) {
+            Some(Background::Color(p.bg_card_hover))
+        } else if matches!(status, button::Status::Pressed) {
+            Some(Background::Color(p.bg_selected))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg,
+            text_color: p.text_primary,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Completely borderless floating item button: transparent at rest, ultra-subtle tint on hover.
+pub fn floating_item_style(p: UiPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(if p.is_light {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.05)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+            })),
+            button::Status::Pressed => Some(Background::Color(if p.is_light {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.09)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.10)
+            })),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: p.text_primary,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        }
     }
 }
 
@@ -271,12 +450,12 @@ pub fn floating_hud_pill_style(p: UiPalette) -> impl Fn(&Theme) -> container::St
         border: Border {
             color: p.border,
             width: 1.0,
-            radius: 11.0.into(),
+            radius: 12.0.into(),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.is_light { 0.18 } else { 0.50 }),
+            color: Color::from_rgba(0.0, 0.0, 0.0, if p.is_light { 0.14 } else { 0.44 }),
             offset: Vector::new(0.0, 4.0),
-            blur_radius: 16.0,
+            blur_radius: 14.0,
         },
         ..Default::default()
     }
@@ -288,7 +467,7 @@ pub fn card_style(p: UiPalette) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: p.border,
             width: 1.0,
-            radius: 8.0.into(),
+            radius: 12.0.into(),
         },
         ..Default::default()
     }
@@ -300,7 +479,7 @@ pub fn active_card_style(p: UiPalette) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: p.accent_border,
             width: 1.5,
-            radius: 8.0.into(),
+            radius: 12.0.into(),
         },
         ..Default::default()
     }
@@ -314,7 +493,7 @@ pub fn card_toggle_style(p: UiPalette, active: bool) -> impl Fn(&Theme) -> conta
                 border: Border {
                     color: p.accent_border,
                     width: 1.5,
-                    radius: 8.0.into(),
+                    radius: 12.0.into(),
                 },
                 ..Default::default()
             }
@@ -324,7 +503,7 @@ pub fn card_toggle_style(p: UiPalette, active: bool) -> impl Fn(&Theme) -> conta
                 border: Border {
                     color: p.border,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: 12.0.into(),
                 },
                 ..Default::default()
             }
@@ -378,7 +557,7 @@ pub fn pill_button_style(p: UiPalette) -> impl Fn(&Theme, button::Status) -> but
     move |_theme: &Theme, status: button::Status| {
         let bg = match status {
             button::Status::Hovered => p.bg_card_hover,
-            button::Status::Pressed => p.bg_pill_hover,
+            button::Status::Pressed => p.bg_selected,
             button::Status::Disabled => Color { a: 0.5, ..p.bg_card },
             _ => p.bg_card,
         };
@@ -390,9 +569,9 @@ pub fn pill_button_style(p: UiPalette) -> impl Fn(&Theme, button::Status) -> but
             background: Some(Background::Color(bg)),
             text_color,
             border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 6.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 9.0.into(),
             },
             ..Default::default()
         }
@@ -411,57 +590,11 @@ pub fn accent_button_style(p: UiPalette) -> impl Fn(&Theme, button::Status) -> b
             background: Some(Background::Color(bg)),
             text_color: p.accent_text,
             border: Border {
-                color: p.accent_border,
-                width: 1.0,
-                radius: 6.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
             },
             ..Default::default()
-        }
-    }
-}
-
-pub fn icon_toggle_style(
-    p: UiPalette,
-    active: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        if active {
-            button::Style {
-                background: Some(Background::Color(p.accent)),
-                text_color: p.accent_text,
-                border: Border {
-                    color: p.accent_border,
-                    width: 1.0,
-                    radius: 7.0.into(),
-                },
-                ..Default::default()
-            }
-        } else {
-            let hover_overlay = if p.is_light {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.08)
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.11)
-            };
-            let press_overlay = if p.is_light {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.14)
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.18)
-            };
-            let bg = match status {
-                button::Status::Hovered => Some(Background::Color(hover_overlay)),
-                button::Status::Pressed => Some(Background::Color(press_overlay)),
-                _ => None,
-            };
-            button::Style {
-                background: bg,
-                text_color: p.text_primary,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 7.0.into(),
-                },
-                ..Default::default()
-            }
         }
     }
 }
@@ -473,39 +606,39 @@ pub fn pill_toggle_style(
     move |_theme: &Theme, status: button::Status| {
         if active {
             let bg = match status {
-                button::Status::Hovered => p.accent_hover,
-                button::Status::Pressed => p.accent_pressed,
-                button::Status::Disabled => Color { a: 0.45, ..p.accent },
-                _ => p.accent,
+                button::Status::Hovered => p.bg_selected,
+                button::Status::Pressed => p.bg_selected,
+                button::Status::Disabled => Color { a: 0.45, ..p.bg_selected },
+                _ => p.bg_selected,
             };
             button::Style {
                 background: Some(Background::Color(bg)),
-                text_color: p.accent_text,
+                text_color: p.text_primary,
                 border: Border {
-                    color: p.accent_border,
-                    width: 1.0,
-                    radius: 6.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 9.0.into(),
                 },
                 ..Default::default()
             }
         } else {
             let bg = match status {
                 button::Status::Hovered => p.bg_card_hover,
-                button::Status::Pressed => p.bg_pill_hover,
+                button::Status::Pressed => p.bg_selected,
                 button::Status::Disabled => Color { a: 0.5, ..p.bg_card },
                 _ => p.bg_card,
             };
             let text_color = match status {
                 button::Status::Disabled => p.text_muted,
-                _ => p.text_primary,
+                _ => p.text_muted,
             };
             button::Style {
                 background: Some(Background::Color(bg)),
                 text_color,
                 border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius: 6.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 9.0.into(),
                 },
                 ..Default::default()
             }

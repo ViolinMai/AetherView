@@ -702,6 +702,71 @@ impl PdfDocumentHandle {
         Ok(out)
     }
 
+    /// Lightweight cover thumbnail decoder for library grids: opens a temporary 32 MB MuPDF handle,
+    /// skips outline parsing / worker pool allocation / page_order vec, renders page 0, and drops.
+    /// Falls back cleanly to `mutool draw` if native MuPDF fails on unusual/huge PDF pages.
+    pub fn render_cover_thumbnail_fast(
+        path: &Path,
+        max_width_px: u32,
+    ) -> AetherResult<(u32, u32, Bytes)> {
+        let target_w = max_width_px.clamp(64, 480) as f32;
+        #[cfg(has_libmupdf)]
+        {
+            if let Some(mut handle) = ffi::MuNativeHandle::open(path, 32 * 1024 * 1024) {
+                if handle.page_count() > 0 {
+                    let (pw, _ph) = handle.page_size_pt(0).unwrap_or((595.0, 842.0));
+                    let thumb_dpi = (target_w / pw.max(100.0) * 72.0).clamp(8.0, 96.0);
+                    let max_edge = (max_width_px.max(512) * 2).min(1280) as i32;
+                    if let Ok((w, h, rgba_vec)) = handle.render_page_rgba(0, thumb_dpi, 0, max_edge)
+                    {
+                        return Ok((w, h, Bytes::from(rgba_vec)));
+                    }
+                }
+            }
+        }
+        // Fallback: mutool draw CLI for edge-case/huge manga PDF covers
+        let tmp_png = std::env::temp_dir().join(format!(
+            "aether_pdf_cov_{}_{}.png",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let draw_w = (max_width_px.clamp(120, 480)).to_string();
+        let ok = std::process::Command::new("mutool")
+            .args([
+                "draw",
+                "-F",
+                "png",
+                "-w",
+                &draw_w,
+                "-o",
+                &tmp_png.to_string_lossy(),
+                &path.to_string_lossy(),
+                "1",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok && tmp_png.is_file() {
+            let decoded = image::open(&tmp_png).ok().map(|img| {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                (w, h, Bytes::from(rgba.into_raw()))
+            });
+            let _ = std::fs::remove_file(&tmp_png);
+            if let Some(res) = decoded {
+                return Ok(res);
+            }
+        } else {
+            let _ = std::fs::remove_file(&tmp_png);
+        }
+        Self::open(path)?.render_thumbnail(0, max_width_px)
+    }
+
     /// Searches a range of pages for `query` using MuPDF's native text search engine.
     /// Stops early if `cancel` is triggered or `max_hits` total matching pages are collected.
     pub fn search_range(
@@ -950,6 +1015,10 @@ mod tests {
 
         let (tw, th, thumb) = doc.render_thumbnail(0, 160).expect("render thumb");
         assert!(tw <= 180 && th <= 320 && !thumb.is_empty());
+
+        let (ftw, fth, fthumb) = PdfDocumentHandle::render_cover_thumbnail_fast(&tmp, 280)
+            .expect("fast cover thumb");
+        assert!(ftw > 100 && fth > 100 && !fthumb.is_empty());
 
         if doc.has_native_mupdf() {
             let cancel = CancellationToken::new();

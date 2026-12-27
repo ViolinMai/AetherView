@@ -173,14 +173,16 @@ impl AetherApp {
             self.sidebar_scroll_ratio = target as f64 / (count - 1) as f64;
         }
 
-        if let Some(pdf) = &self.pdf_doc {
-            let p = pdf.path.clone();
-            self.config.save_bookmark(&p, target);
-            let _ = self.config.save();
-        } else if let Some(cbz) = &self.cbz_doc {
-            let p = cbz.archive_path.clone();
-            self.config.save_bookmark(&p, target);
-            let _ = self.config.save();
+        if !self.anonymous_mode {
+            if let Some(pdf) = &self.pdf_doc {
+                let p = pdf.path.clone();
+                self.config.save_bookmark(&p, target);
+                let _ = self.config.save();
+            } else if let Some(cbz) = &self.cbz_doc {
+                let p = cbz.archive_path.clone();
+                self.config.save_bookmark(&p, target);
+                let _ = self.config.save();
+            }
         }
         self.record_current_reading_progress(false, true);
 
@@ -455,7 +457,7 @@ impl AetherApp {
         let center = self.current_doc_page_index();
         // Evict far off-screen GPU textures to keep VRAM rock-steady.
         self.doc_page_textures
-            .retain(|&idx, _| idx.abs_diff(center) <= 14);
+            .retain(|&idx, _| idx.abs_diff(center) <= 6);
 
         // Priority order: visible pages first, then predictive prefetch along scroll direction.
         let mut candidates: Vec<usize> = (vis_start..=vis_end).collect();

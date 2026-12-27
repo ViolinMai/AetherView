@@ -1,5 +1,5 @@
 use super::messages::{
-    ActiveContentType, DocumentLayoutMode, EditorTab, Message, SidebarTab,
+    ActiveContentType, DocumentLayoutMode, EditorTab, Message, NavLocation, SidebarTab,
 };
 use super::AetherApp;
 use crate::widgets::image_viewport::compute_image_placement;
@@ -41,8 +41,144 @@ impl AetherApp {
             Message::FilesSelected(None) | Message::DirectorySelected(None) => Task::none(),
             Message::DirectorySelected(Some(dir)) => self.open_directory(&dir),
 
-            // Unified Folder Library & Chapter Navigation
-            Message::GoHome => self.go_home(),
+            // Unified Folder Library, Home Hub & Chapter Navigation
+            Message::GoHome => {
+                self.push_nav_history();
+                self.go_home()
+            }
+            Message::RefreshHomeLibrary => {
+                self.reload_find_sync_and_catalog();
+                self.home_series_covers.clear();
+                self.home_inflight_covers.clear();
+                self.home_chapter_covers.clear();
+                self.home_inflight_chapter_covers.clear();
+                self.schedule_home_tracked_covers()
+            }
+            Message::SetHomeTab(tab) => {
+                self.context_menu = None;
+                if self.content_type != ActiveContentType::None || self.home_tab != tab {
+                    self.push_nav_history();
+                }
+                self.home_tab = tab;
+                if tab == super::messages::HomeTab::AllManga {
+                    self.home_selected_root = None;
+                }
+                if self.content_type == ActiveContentType::Library {
+                    return self.go_home();
+                }
+                if matches!(
+                    tab,
+                    super::messages::HomeTab::History | super::messages::HomeTab::Favorites
+                ) {
+                    return self.schedule_home_tracked_covers();
+                }
+                Task::none()
+            }
+            Message::SelectMangaRoot(root_opt) => {
+                self.context_menu = None;
+                if self.content_type != ActiveContentType::None
+                    || self.home_tab != super::messages::HomeTab::AllManga
+                    || self.home_selected_root != root_opt
+                {
+                    self.push_nav_history();
+                }
+                self.home_selected_root = root_opt;
+                self.home_tab = super::messages::HomeTab::AllManga;
+                if self.content_type == ActiveContentType::Library {
+                    return self.go_home();
+                }
+                Task::none()
+            }
+            Message::HistorySearchChanged(q) => {
+                self.history_search_query = q;
+                Task::none()
+            }
+            Message::SetHomeCatalogFilter(filter) => {
+                self.home_catalog_filter = filter;
+                Task::none()
+            }
+            Message::ToggleHomeSidebar => {
+                self.home_sidebar_collapsed = !self.home_sidebar_collapsed;
+                self.last_scheduled_lib_range = None;
+                Task::none()
+            }
+            Message::ToggleHomePinnedExpanded => {
+                self.home_pinned_expanded = !self.home_pinned_expanded;
+                Task::none()
+            }
+            Message::ToggleHomeLibrariesExpanded => {
+                self.home_libraries_expanded = !self.home_libraries_expanded;
+                Task::none()
+            }
+            Message::HomeSearchChanged(q) => {
+                self.home_search_query = q;
+                Task::none()
+            }
+            Message::TogglePinFolder(folder_path) => {
+                self.context_menu = None;
+                self.tracker.toggle_pin_folder(&folder_path);
+                if !self.anonymous_mode {
+                    let _ = self.tracker.save();
+                }
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::AddMangaRootFolder => {
+                Task::perform(open_directory_dialog(), Message::MangaRootFolderSelected)
+            }
+            Message::MangaRootFolderSelected(Some(dir)) => {
+                let canon = fs::canonicalize(&dir).unwrap_or(dir);
+                if canon.is_dir() && !self.config.manga_root_folders.contains(&canon) {
+                    self.config.manga_root_folders.push(canon.clone());
+                    let _ = self.config.save();
+                }
+                if canon.is_dir() {
+                    aether_core::add_manga_root_to_find_config(&canon);
+                }
+                self.reload_find_sync_and_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::MangaRootFolderSelected(None) => Task::none(),
+            Message::RemoveMangaRootFolder(dir) => {
+                let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                self.config
+                    .manga_root_folders
+                    .retain(|p| p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon);
+                let _ = self.config.save();
+                aether_core::remove_manga_root_from_find_config(&canon);
+                self.refresh_home_catalog();
+                Task::none()
+            }
+            Message::OpenChapterDirect {
+                folder_path,
+                chapter_path,
+            } => {
+                if !chapter_path.exists() {
+                    self.error_banner =
+                        Some(format!("Chapter not found: {}", chapter_path.display()));
+                    return Task::none();
+                }
+                self.push_nav_history();
+                if folder_path.is_dir() {
+                    let _ = self.open_library_folder(&folder_path);
+                }
+                self.load_path_command(chapter_path)
+            }
+            Message::HomeChapterCoverReady {
+                path,
+                width,
+                height,
+                rgba,
+            } => {
+                self.home_inflight_chapter_covers.remove(&path);
+                let handle = iced::widget::image::Handle::from_rgba(width, height, rgba);
+                self.home_chapter_covers.insert(path, (width, height, handle));
+                Task::none()
+            }
+            Message::HomeChapterCoverFailed(path) => {
+                self.home_inflight_chapter_covers.remove(&path);
+                Task::none()
+            }
             Message::OpenTrackedSeries {
                 folder_path,
                 resume_directly,
@@ -51,6 +187,7 @@ impl AetherApp {
                     self.error_banner = Some(format!("Folder not found: {}", folder_path.display()));
                     return Task::none();
                 }
+                self.push_nav_history();
                 let open_task = self.open_library_folder(&folder_path);
                 if resume_directly {
                     let resume_task = self.resume_reading();
@@ -66,6 +203,7 @@ impl AetherApp {
                 }
                 self.home_series_covers.remove(&key);
                 self.home_inflight_covers.remove(&key);
+                self.refresh_home_catalog();
                 Task::none()
             }
             Message::HomeSeriesCoverReady {
@@ -84,7 +222,64 @@ impl AetherApp {
                 self.home_inflight_covers.remove(&folder_key);
                 Task::none()
             }
-            Message::ReturnToLibrary => self.return_to_library(),
+            Message::HistoryThumbSaved {
+                folder_key,
+                chapter_key,
+                thumb_file,
+            } => {
+                if self.tracker.set_history_thumb(&folder_key, &chapter_key, thumb_file.clone())
+                    && !self.anonymous_mode
+                {
+                    let _ = self.tracker.save();
+                }
+                if !self.history_covers.contains_key(&thumb_file)
+                    && self.history_inflight_covers.insert(thumb_file.clone())
+                {
+                    return Task::perform(
+                        async move {
+                            let tf = thumb_file.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                super::library::decode_history_thumb_file(&tf)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            (thumb_file, res)
+                        },
+                        |(thumb_file, opt)| match opt {
+                            Some((width, height, rgba)) => Message::HistoryCoverReady {
+                                thumb_file,
+                                width,
+                                height,
+                                rgba,
+                            },
+                            None => Message::HistoryCoverFailed(thumb_file),
+                        },
+                    );
+                }
+                Task::none()
+            }
+            Message::HistoryCoverReady {
+                thumb_file,
+                width,
+                height,
+                rgba,
+            } => {
+                self.history_inflight_covers.remove(&thumb_file);
+                let handle = iced::widget::image::Handle::from_rgba(width, height, rgba);
+                self.history_covers.insert(thumb_file, (width, height, handle));
+                Task::none()
+            }
+            Message::HistoryCoverFailed(thumb_file) => {
+                if !thumb_file.is_empty() {
+                    self.history_inflight_covers.remove(&thumb_file);
+                }
+                Task::none()
+            }
+            Message::ReturnToLibrary => {
+                self.push_nav_history();
+                self.return_to_library()
+            }
             Message::ResumeReading => self.resume_reading(),
             Message::ToggleTrackCurrentFolder => {
                 if let Some(root) = self.library_root.clone() {
@@ -112,22 +307,241 @@ impl AetherApp {
                     self.library_items.get(idx).cloned(),
                 ) {
                     let completed = self.tracker.toggle_chapter_completed(&root, &entry.path);
-                    let _ = self.tracker.save();
+                    if !self.anonymous_mode {
+                        let _ = self.tracker.save();
+                        if let Some(ch) = self.tracker.chapter_progress(&root, &entry.path) {
+                            aether_core::sync_chapter_progress_to_find(
+                                &entry.path,
+                                ch.page,
+                                ch.total_pages,
+                                ch.completed,
+                                ch.updated_at,
+                            );
+                        }
+                    }
                     if let Some(item) = self.library_items.get_mut(idx) {
                         item.completed = completed;
                     }
+                    self.recompute_filtered_library_indices();
                 }
                 Task::none()
             }
             Message::SetLibraryFilterMode(mode) => {
                 self.library_filter_mode = mode;
+                self.recompute_filtered_library_indices();
                 self.library_scroll_y = 0.0;
                 self.library_wheel_target_y = None;
                 self.schedule_library_covers_for_visible()
             }
-            Message::OpenLibraryItem(idx) => self.open_library_index(idx),
+            Message::OpenLibraryItem(idx) => {
+                self.context_menu = None;
+                self.library_select_mode = false;
+                self.library_selected.clear();
+                self.library_selection_anchor = None;
+                self.push_nav_history();
+                self.open_library_index(idx)
+            }
+            Message::ToggleLibrarySelectMode => {
+                self.context_menu = None;
+                self.library_select_mode = !self.library_select_mode;
+                if !self.library_select_mode {
+                    self.library_selected.clear();
+                    self.library_selection_anchor = None;
+                }
+                Task::none()
+            }
+            Message::LibrarySelectItem {
+                entry_index,
+                ctrl,
+                shift,
+            } => {
+                self.context_menu = None;
+                self.library_select_mode = true;
+                if shift {
+                    if let Some(anchor) = self.library_selection_anchor {
+                        let filtered = self.filtered_library_indices().to_vec();
+                        let a_pos = filtered.iter().position(|&i| i == anchor);
+                        let b_pos = filtered.iter().position(|&i| i == entry_index);
+                        if let (Some(ap), Some(bp)) = (a_pos, b_pos) {
+                            let lo = ap.min(bp);
+                            let hi = ap.max(bp);
+                            if !ctrl && !self.library_select_mode {
+                                self.library_selected.clear();
+                            }
+                            for &ei in &filtered[lo..=hi] {
+                                self.library_selected.insert(ei);
+                            }
+                        } else {
+                            self.library_selected.insert(entry_index);
+                        }
+                    } else {
+                        self.library_selected.insert(entry_index);
+                        self.library_selection_anchor = Some(entry_index);
+                    }
+                } else {
+                    if !self.library_selected.remove(&entry_index) {
+                        self.library_selected.insert(entry_index);
+                    }
+                    self.library_selection_anchor = Some(entry_index);
+                }
+                Task::none()
+            }
+            Message::LibrarySelectAll => {
+                if self.content_type == ActiveContentType::Library {
+                    self.library_select_mode = true;
+                    self.library_selected.clear();
+                    for &ei in &self.cached_filtered_library_indices {
+                        self.library_selected.insert(ei);
+                    }
+                }
+                Task::none()
+            }
+            Message::LibraryClearSelection => {
+                self.library_selected.clear();
+                self.library_selection_anchor = None;
+                Task::none()
+            }
+            Message::OpenChapterContextMenu {
+                entry_index,
+                shift,
+                x,
+                y,
+            } => {
+                if self.library_select_mode {
+                    if shift {
+                        return self.update(Message::LibrarySelectItem {
+                            entry_index,
+                            ctrl: true,
+                            shift: true,
+                        });
+                    }
+                    return Task::none();
+                }
+                let pos = if x > 0.0 || y > 0.0 {
+                    (x, y)
+                } else {
+                    self.last_cursor_pos
+                };
+                self.context_menu = Some(super::messages::ContextMenuState {
+                    pos,
+                    target: super::messages::ContextMenuTarget::Chapter(entry_index),
+                });
+                Task::none()
+            }
+            Message::OpenSeriesContextMenu { folder_path } => {
+                self.context_menu = Some(super::messages::ContextMenuState {
+                    pos: self.last_cursor_pos,
+                    target: super::messages::ContextMenuTarget::Series(folder_path),
+                });
+                Task::none()
+            }
+            Message::CloseContextMenu => {
+                self.context_menu = None;
+                Task::none()
+            }
+            Message::ContextMarkChapterRead {
+                entry_index,
+                completed,
+            } => {
+                self.context_menu = None;
+                self.mark_chapter_indices_read(&[entry_index], completed);
+                Task::none()
+            }
+            Message::ContextMarkSelectedRead(completed) => {
+                self.context_menu = None;
+                let mut indices: Vec<usize> = self.library_selected.iter().copied().collect();
+                indices.sort_unstable();
+                self.mark_chapter_indices_read(&indices, completed);
+                Task::none()
+            }
+            Message::ContextDeleteChapters(paths) => {
+                self.context_menu = None;
+                let mut deleted_any = false;
+                let mut deleted_set = std::collections::HashSet::new();
+                for p in paths {
+                    match crate::server::trash_or_delete_path(&p) {
+                        Ok(()) => {
+                            deleted_any = true;
+                            self.library_covers.pop(&p);
+                            deleted_set.insert(p);
+                        }
+                        Err(e) => {
+                            self.error_banner = Some(format!("Delete failed: {e}"));
+                        }
+                    }
+                }
+                if deleted_any {
+                    self.library_items.retain(|e| !deleted_set.contains(&e.path));
+                    self.library_selected.clear();
+                    self.library_selection_anchor = None;
+                    if let Some(root) = self.library_root.clone() {
+                        if self.tracker.is_folder_tracked(&root) {
+                            self.tracker.set_folder_total_chapters(&root, self.library_items.len());
+                            if !self.anonymous_mode {
+                                let _ = self.tracker.save();
+                            }
+                        }
+                    }
+                    self.recompute_filtered_library_indices();
+                    self.refresh_home_catalog();
+                }
+                Task::none()
+            }
+            Message::ContextToggleFavorite(target_path) => {
+                self.context_menu = None;
+                let now_fav = aether_core::toggle_find_favorite(&target_path);
+                let canon = fs::canonicalize(&target_path)
+                    .unwrap_or_else(|_| target_path.clone())
+                    .to_string_lossy()
+                    .to_string();
+                if now_fav {
+                    self.find_favorites.insert(canon.clone());
+                } else {
+                    self.find_favorites.remove(&canon);
+                }
+                for item in &mut self.library_items {
+                    let ic = fs::canonicalize(&item.path)
+                        .unwrap_or_else(|_| item.path.clone())
+                        .to_string_lossy()
+                        .to_string();
+                    if ic == canon {
+                        item.is_favorite = now_fav;
+                    }
+                }
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::ContextHidePaths(paths) => {
+                self.context_menu = None;
+                for p in paths {
+                    aether_core::set_find_hidden(&p, true);
+                    let canon = fs::canonicalize(&p)
+                        .unwrap_or(p)
+                        .to_string_lossy()
+                        .to_string();
+                    self.find_hidden.insert(canon);
+                }
+                self.library_selected.clear();
+                self.recompute_filtered_library_indices();
+                self.refresh_home_catalog();
+                Task::none()
+            }
+            Message::ContextOpenInFileManager(target_path) => {
+                self.context_menu = None;
+                let dir = if target_path.is_dir() {
+                    target_path
+                } else {
+                    target_path
+                        .parent()
+                        .map(PathBuf::from)
+                        .unwrap_or(target_path)
+                };
+                let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                Task::none()
+            }
             Message::LibraryFilterChanged(q) => {
                 self.library_filter = q;
+                self.recompute_filtered_library_indices();
                 self.library_scroll_y = 0.0;
                 self.library_wheel_target_y = None;
                 self.schedule_library_covers_for_visible()
@@ -174,6 +588,8 @@ impl AetherApp {
             }
             Message::LibraryCoverFailed(path) => {
                 self.library_inflight_covers.remove(&path);
+                self.library_failed_covers.insert(path);
+                self.last_scheduled_lib_range = None;
                 Task::none()
             }
             Message::NextChapter => {
@@ -333,6 +749,132 @@ impl AetherApp {
                 self.sync_palette_and_save();
                 Task::none()
             }
+            Message::SetFontStyle(style) => {
+                self.config.font_style = style;
+                self.font_set = crate::theme::font_set_for(style);
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::ToggleMangaServer => {
+                if self.manga_server_running {
+                    self.stop_manga_server();
+                    crate::server::stop_systemd_server_service();
+                    self.config.manga_server_enabled = false;
+                    self.manga_server_notice = Some("Server stopped.".into());
+                    self.manga_server_error = None;
+                    let _ = self.config.save();
+                    return Task::none();
+                } else {
+                    self.config.manga_server_enabled = true;
+                    self.manga_server_notice = None;
+                    let _ = self.config.save();
+                    return self.start_manga_server();
+                }
+            }
+            Message::StopMangaServer => {
+                self.stop_manga_server();
+                crate::server::stop_systemd_server_service();
+                self.config.manga_server_enabled = false;
+                self.manga_server_error = None;
+                self.manga_server_notice = Some("Server stopped safely.".into());
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::RestartMangaServer => {
+                let port = self.config.manga_server_port.max(1024);
+                self.stop_manga_server();
+                let _ = crate::server::clear_port_safely(port);
+                self.config.manga_server_enabled = true;
+                let _ = self.config.save();
+                self.manga_server_notice = Some(format!("Restarted on :{port}"));
+                self.manga_server_error = None;
+                self.start_manga_server()
+            }
+            Message::ClearMangaServerPort => {
+                let port = self.config.manga_server_port.max(1024);
+                self.stop_manga_server();
+                match crate::server::clear_port_safely(port) {
+                    Ok(msg) => {
+                        self.manga_server_error = None;
+                        self.manga_server_notice = Some(msg);
+                    }
+                    Err(err) => {
+                        self.manga_server_notice = None;
+                        self.manga_server_error = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::PickFreeMangaServerPort => {
+                if let Some(free_port) = crate::server::pick_free_uncommon_port() {
+                    let was_running = self.manga_server_running;
+                    self.config.manga_server_port = free_port;
+                    self.manga_server_url = crate::server::lan_url(free_port);
+                    self.manga_server_error = None;
+                    self.manga_server_notice = Some(format!("Switched to free port :{free_port}"));
+                    let _ = self.config.save();
+                    if was_running {
+                        self.stop_manga_server();
+                        return self.start_manga_server();
+                    }
+                } else {
+                    self.manga_server_error = Some("No free port found.".into());
+                }
+                Task::none()
+            }
+            Message::SetMangaServerPort(port) => {
+                let valid = port.max(1024);
+                self.config.manga_server_port = valid;
+                self.manga_server_url = crate::server::lan_url(valid);
+                let _ = self.config.save();
+                if self.manga_server_running {
+                    self.stop_manga_server();
+                    return self.start_manga_server();
+                }
+                Task::none()
+            }
+            Message::SetServerAutoStart(mode) => {
+                let prev = self.config.manga_server_autostart;
+                self.config.manga_server_autostart = mode;
+                self.config.manga_server_enabled = mode == aether_core::ServerAutoStart::WithApp;
+                let _ = self.config.save();
+                let port = self.config.manga_server_port.max(1024);
+                match mode {
+                    aether_core::ServerAutoStart::WithSystem => {
+                        if let Err(e) = crate::server::apply_system_autostart(true, port) {
+                            self.manga_server_error = Some(e);
+                        } else {
+                            self.manga_server_error = None;
+                        }
+                    }
+                    _ => {
+                        if prev == aether_core::ServerAutoStart::WithSystem {
+                            if let Err(e) = crate::server::apply_system_autostart(false, port) {
+                                self.manga_server_error = Some(e);
+                            }
+                        }
+                        if mode == aether_core::ServerAutoStart::WithApp && !self.manga_server_running {
+                            return self.start_manga_server();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::CopyMangaServerUrl => {
+                iced::clipboard::write(self.manga_server_url.clone())
+            }
+            Message::MangaServerStatusChanged {
+                running,
+                url,
+                error,
+            } => {
+                self.manga_server_running = running;
+                if !url.is_empty() {
+                    self.manga_server_url = url;
+                }
+                self.manga_server_error = error;
+                Task::none()
+            }
             Message::SetAccentRgb(rgb) => {
                 self.config.accent_rgb = rgb;
                 self.accent_hsv = crate::theme::rgb_to_hsv(rgb[0], rgb[1], rgb[2]);
@@ -372,8 +914,10 @@ impl AetherApp {
             }
             Message::ResetAppearance => {
                 self.config.ui_theme = aether_core::UiThemePreset::Midnight;
-                self.config.accent_rgb = [139, 92, 246];
-                self.accent_hsv = crate::theme::rgb_to_hsv(139, 92, 246);
+                self.config.font_style = aether_core::UiFontStyle::SfPro;
+                self.font_set = crate::theme::font_set_for(self.config.font_style);
+                self.config.accent_rgb = [10, 132, 255];
+                self.accent_hsv = crate::theme::rgb_to_hsv(10, 132, 255);
                 self.sync_palette_and_save();
                 Task::none()
             }
@@ -478,6 +1022,43 @@ impl AetherApp {
             }
 
             // Navigation, Modes & Global Chrome
+            Message::NavigateBack => {
+                if let Some(target) = self.nav_back_stack.pop() {
+                    if let Some(cur) = self.current_nav_location() {
+                        if self.nav_forward_stack.last() != Some(&cur) {
+                            self.nav_forward_stack.push(cur);
+                        }
+                    }
+                    return self.apply_nav_location(target);
+                }
+                // Sensible fallback when mouse Back is pressed without explicit history
+                if self.is_viewer_overlay_mode() {
+                    if self.library_root.is_some() && !self.library_items.is_empty() {
+                        return self.return_to_library();
+                    }
+                    return self.go_home();
+                } else if self.content_type == ActiveContentType::Library {
+                    return self.go_home();
+                } else if self.content_type == ActiveContentType::None
+                    && self.home_tab != super::messages::HomeTab::ReadingNow
+                {
+                    self.home_tab = super::messages::HomeTab::ReadingNow;
+                    self.home_selected_root = None;
+                    return Task::none();
+                }
+                Task::none()
+            }
+            Message::NavigateForward => {
+                if let Some(target) = self.nav_forward_stack.pop() {
+                    if let Some(cur) = self.current_nav_location() {
+                        if self.nav_back_stack.last() != Some(&cur) {
+                            self.nav_back_stack.push(cur);
+                        }
+                    }
+                    return self.apply_nav_location(target);
+                }
+                Task::none()
+            }
             Message::NextItem => self.navigate_step(1),
             Message::PrevItem => self.navigate_step(-1),
             Message::SelectIndex(idx) => self.select_index(idx),
@@ -572,6 +1153,18 @@ impl AetherApp {
                 iced::window::get_latest().and_then(move |id| iced::window::change_mode(id, mode))
             }
             Message::HandleEscape => {
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                    return Task::none();
+                }
+                if (self.library_select_mode || !self.library_selected.is_empty())
+                    && self.content_type == ActiveContentType::Library
+                {
+                    self.library_select_mode = false;
+                    self.library_selected.clear();
+                    self.library_selection_anchor = None;
+                    return Task::none();
+                }
                 if self.page_jump_editing {
                     self.page_jump_editing = false;
                     return Task::none();
@@ -741,12 +1334,8 @@ impl AetherApp {
                 self.jump_doc_to_page(self.current_doc_page_index())
             }
             Message::ToggleReadingDirection => {
-                self.cbz_direction = match self.cbz_direction {
-                    ReadingDirection::LeftToRight => ReadingDirection::RightToLeft,
-                    ReadingDirection::RightToLeft => ReadingDirection::LeftToRight,
-                };
-                self.config.default_cbz_direction = self.cbz_direction;
-                let _ = self.config.save();
+                // RTL disabled — always Left-to-Right
+                self.cbz_direction = ReadingDirection::LeftToRight;
                 Task::none()
             }
             Message::ToggleDocGap => {
@@ -1449,8 +2038,12 @@ impl AetherApp {
             return Task::none();
         }
         self.error_banner = None;
-        self.config.record_recent_file(&path);
-        let _ = self.config.save();
+        self.home_chapter_covers.clear();
+        self.home_inflight_chapter_covers.clear();
+        if !self.anonymous_mode {
+            self.config.record_recent_file(&path);
+            let _ = self.config.save();
+        }
 
         let mut header = [0u8; 64];
         if let Ok(mut f) = fs::File::open(&path) {
@@ -1648,6 +2241,185 @@ impl AetherApp {
             }
             ActiveContentType::None | ActiveContentType::Library => Task::none(),
         }
+    }
+
+    pub fn mark_chapter_indices_read(&mut self, indices: &[usize], completed: bool) {
+        let Some(root) = self.library_root.clone() else {
+            return;
+        };
+        if !self.anonymous_mode {
+            self.tracker.ensure_tracked_folder(&root);
+        }
+        let ts = aether_core::tracking::current_unix_secs();
+        let root_key = aether_core::LibraryTracker::canonical_folder_key(&root);
+        for &idx in indices {
+            if let Some(entry) = self.library_items.get_mut(idx) {
+                let tot = entry.total_pages.unwrap_or(0);
+                let pg = if completed && tot > 0 {
+                    tot.saturating_sub(1)
+                } else if !completed {
+                    0
+                } else {
+                    entry.saved_page.unwrap_or(0)
+                };
+                entry.completed = completed;
+                entry.saved_page = Some(pg);
+                if completed {
+                    entry.is_new = false;
+                }
+                if !self.anonymous_mode {
+                    let ch_key = aether_core::LibraryTracker::chapter_key(&entry.path);
+                    if let Some(folder) = self.tracker.folders.get_mut(&root_key) {
+                        let ch = folder.chapters.entry(ch_key).or_default();
+                        ch.completed = completed;
+                        ch.page = pg;
+                        if tot > 0 {
+                            ch.total_pages = tot;
+                        }
+                        ch.updated_at = ts;
+                    }
+                    if completed {
+                        self.tracker.upsert_history_entry(
+                            &root,
+                            &entry.path,
+                            pg,
+                            tot,
+                            true,
+                            ts,
+                            None,
+                        );
+                    }
+                    aether_core::sync_chapter_progress_to_find(
+                        &entry.path,
+                        pg,
+                        tot,
+                        completed,
+                        ts,
+                    );
+                }
+            }
+        }
+        if !self.anonymous_mode {
+            let _ = self.tracker.save();
+        }
+        self.recompute_filtered_library_indices();
+        self.refresh_home_catalog();
+    }
+
+    pub fn current_nav_location(&self) -> Option<NavLocation> {
+        match self.content_type {
+            ActiveContentType::None => Some(NavLocation::Home {
+                tab: self.home_tab,
+                selected_root: self.home_selected_root.clone(),
+            }),
+            ActiveContentType::Library => self.library_root.clone().map(NavLocation::Library),
+            ActiveContentType::Pdf => self.pdf_doc.as_ref().map(|d| NavLocation::File {
+                folder: self.library_root.clone(),
+                path: d.path.clone(),
+            }),
+            ActiveContentType::Cbz => self.cbz_doc.as_ref().map(|d| NavLocation::File {
+                folder: self.library_root.clone(),
+                path: d.archive_path.clone(),
+            }),
+            ActiveContentType::Image => self
+                .active_frame
+                .as_ref()
+                .map(|f| NavLocation::File {
+                    folder: self.library_root.clone(),
+                    path: f.metadata.path.clone(),
+                })
+                .or_else(|| {
+                    self.directory_files.get(self.current_index).map(|p| NavLocation::File {
+                        folder: self.library_root.clone(),
+                        path: p.clone(),
+                    })
+                }),
+        }
+    }
+
+    pub fn push_nav_history(&mut self) {
+        if self.is_replaying_nav {
+            return;
+        }
+        if let Some(cur) = self.current_nav_location() {
+            if self.nav_back_stack.last() != Some(&cur) {
+                self.nav_back_stack.push(cur);
+                if self.nav_back_stack.len() > 48 {
+                    self.nav_back_stack.remove(0);
+                }
+            }
+            self.nav_forward_stack.clear();
+        }
+    }
+
+    pub fn apply_nav_location(&mut self, loc: NavLocation) -> Task<Message> {
+        self.is_replaying_nav = true;
+        let task = match loc {
+            NavLocation::Home { tab, selected_root } => {
+                self.home_tab = tab;
+                self.home_selected_root = selected_root;
+                if self.content_type != ActiveContentType::None {
+                    self.go_home()
+                } else {
+                    self.schedule_home_tracked_covers()
+                }
+            }
+            NavLocation::Library(dir) => {
+                if dir.is_dir() {
+                    self.open_library_folder(&dir)
+                } else {
+                    self.go_home()
+                }
+            }
+            NavLocation::File { folder, path } => {
+                if path.exists() {
+                    if let Some(f) = folder.filter(|d| d.is_dir()) {
+                        let _ = self.open_library_folder(&f);
+                    }
+                    self.load_path_command(path)
+                } else if let Some(f) = folder.filter(|d| d.is_dir()) {
+                    self.open_library_folder(&f)
+                } else {
+                    self.go_home()
+                }
+            }
+        };
+        self.is_replaying_nav = false;
+        task
+    }
+
+    pub fn start_manga_server(&mut self) -> Task<Message> {
+        self.stop_manga_server();
+        let port = self.config.manga_server_port.max(1024);
+        let url = crate::server::lan_url(port);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.manga_server_shutdown = Some(tx);
+        self.manga_server_running = true;
+        self.manga_server_url = url.clone();
+        self.manga_server_error = None;
+        let url_ret = url.clone();
+        Task::perform(
+            async move { crate::server::run_embedded_server(port, rx).await },
+            move |res| match res {
+                Ok(()) => Message::MangaServerStatusChanged {
+                    running: false,
+                    url: url_ret.clone(),
+                    error: None,
+                },
+                Err(err) => Message::MangaServerStatusChanged {
+                    running: false,
+                    url: url_ret.clone(),
+                    error: Some(err),
+                },
+            },
+        )
+    }
+
+    pub fn stop_manga_server(&mut self) {
+        if let Some(tx) = self.manga_server_shutdown.take() {
+            let _ = tx.send(true);
+        }
+        self.manga_server_running = false;
     }
 
     fn select_index(&mut self, idx: usize) -> Task<Message> {

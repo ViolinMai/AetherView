@@ -83,11 +83,52 @@ impl std::fmt::Display for OcrLanguageMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiFontStyle {
+    #[default]
+    SfPro,
+    SfItalic,
+    Hybrid,
+}
+
+impl UiFontStyle {
+    pub const ALL: [Self; 3] = [Self::SfPro, Self::SfItalic, Self::Hybrid];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SfPro => "SF Pro",
+            Self::SfItalic => "SF Italic",
+            Self::Hybrid => "Hybrid",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ServerAutoStart {
+    #[default]
+    Manual,
+    WithApp,
+    WithSystem,
+}
+
+impl ServerAutoStart {
+    pub const ALL: [Self; 3] = [Self::Manual, Self::WithApp, Self::WithSystem];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::WithApp => "With App",
+            Self::WithSystem => "System Boot",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub theme: ThemeMode,
     pub ui_theme: UiThemePreset,
+    pub font_style: UiFontStyle,
     pub accent_rgb: [u8; 3],
     pub default_zoom_mode: ZoomMode,
     pub default_cbz_direction: ReadingDirection,
@@ -108,6 +149,10 @@ pub struct AppConfig {
     pub document_zooms: HashMap<String, f32>,
     pub window_width: u32,
     pub window_height: u32,
+    pub manga_root_folders: Vec<PathBuf>,
+    pub manga_server_enabled: bool,
+    pub manga_server_port: u16,
+    pub manga_server_autostart: ServerAutoStart,
 }
 
 impl Default for AppConfig {
@@ -121,9 +166,10 @@ impl Default for AppConfig {
         Self {
             theme: ThemeMode::Dark,
             ui_theme: UiThemePreset::Midnight,
-            accent_rgb: [139, 92, 246],
+            font_style: UiFontStyle::SfPro,
+            accent_rgb: [10, 132, 255],
             default_zoom_mode: ZoomMode::FitWindow,
-            default_cbz_direction: ReadingDirection::RightToLeft,
+            default_cbz_direction: ReadingDirection::LeftToRight,
             two_page_spread: false,
             show_sidebar: false,
             show_info_panel: false,
@@ -141,6 +187,10 @@ impl Default for AppConfig {
             document_zooms: HashMap::new(),
             window_width: 1600,
             window_height: 960,
+            manga_root_folders: Vec::new(),
+            manga_server_enabled: false,
+            manga_server_port: 47821,
+            manga_server_autostart: ServerAutoStart::Manual,
         }
     }
 }

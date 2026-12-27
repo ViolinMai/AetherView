@@ -16,7 +16,8 @@ use zip::ZipArchive;
 /// Maximum uncompressed page size allowed from a CBZ entry (128 MB) to guard against ZIP bombs.
 const MAX_ENTRY_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum compression ratio allowed before flagging a suspicious archive entry.
-const MAX_COMPRESSION_RATIO: u64 = 150;
+/// Solid white/black manga covers legitimately compress > 150:1, so allow up to 1000:1.
+const MAX_COMPRESSION_RATIO: u64 = 1000;
 /// Number of persistent ZipArchive readers kept open to eliminate central-directory re-parsing.
 const ARCHIVE_POOL_SIZE: usize = 3;
 
@@ -226,6 +227,18 @@ impl CbzDocument {
         }
     }
 
+    /// Returns raw encoded image bytes for a page directly from the pooled `ZipArchive`
+    /// without decoding/re-encoding (ideal for fast LAN streaming).
+    pub fn read_raw_page_bytes(&self, page_number: usize) -> AetherResult<(String, Vec<u8>)> {
+        let entry_meta = self.pages.get(page_number).ok_or_else(|| {
+            AetherError::ArchiveError(format!("Page index {} out of bounds", page_number))
+        })?;
+        let buf = self
+            .pool
+            .read_entry_bytes(entry_meta.archive_index, entry_meta.uncompressed_size as usize)?;
+        Ok((entry_meta.display_name.clone(), buf))
+    }
+
     /// Reads and decodes a single comic page directly from the pooled persistent `ZipArchive`
     /// into a zero-copy `Bytes` RGBA buffer.
     pub fn decode_page(&self, page_number: usize, engine: &ImageEngine) -> AetherResult<DecodedFrame> {
@@ -289,7 +302,7 @@ impl CbzDocument {
         let mut archive = ZipArchive::new(reader)
             .map_err(|e| AetherError::ArchiveError(format!("Invalid CBZ/ZIP archive: {}", e)))?;
 
-        let mut best: Option<(usize, String, u64)> = None;
+        let mut candidates: Vec<(usize, String, u64)> = Vec::new();
         for idx in 0..archive.len() {
             let entry = archive
                 .by_index(idx)
@@ -311,42 +324,48 @@ impl CbzDocument {
                 continue;
             }
             let name = enclosed_path.to_string_lossy().to_string();
-            let replace = match &best {
-                None => true,
-                Some((_, best_name, _)) => natural_cmp(&name, best_name) == std::cmp::Ordering::Less,
-            };
-            if replace {
-                best = Some((idx, name, uncompressed));
-            }
+            candidates.push((idx, name, uncompressed));
         }
 
-        let Some((best_idx, best_name, best_size)) = best else {
+        candidates.sort_by(|a, b| natural_cmp(&a.1, &b.1));
+        if candidates.is_empty() {
             return Err(AetherError::ArchiveError(
                 "CBZ archive contains no supported comic page images".into(),
             ));
-        };
+        }
 
-        let zip_file = archive
-            .by_index(best_idx)
-            .map_err(|e| AetherError::ArchiveError(e.to_string()))?;
-        let mut buf = Vec::with_capacity((best_size as usize).min(MAX_ENTRY_UNCOMPRESSED_BYTES as usize));
-        zip_file
-            .take(MAX_ENTRY_UNCOMPRESSED_BYTES)
-            .read_to_end(&mut buf)
-            .map_err(|e| AetherError::ArchiveError(e.to_string()))?;
-
-        let virtual_path = path.join(&best_name);
-        let frame = engine.decode_bytes(&buf, &virtual_path)?;
-        let src = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba_pixels.to_vec())
-            .ok_or_else(|| AetherError::ArchiveError("Invalid CBZ RGBA buffer".into()))?;
-        let thumb = DynamicImage::ImageRgba8(src)
-            .thumbnail(target, target * 2)
-            .to_rgba8();
-        let (tw, th) = thumb.dimensions();
-        let raw = Bytes::from(thumb.into_raw());
-        engine
-            .cache
-            .store_disk_thumbnail(&cache_key, target, tw, th, &raw);
-        Ok((tw, th, raw))
+        let _ = engine;
+        let mut last_err = String::from("No decodable cover image in CBZ");
+        for (cand_idx, cand_name, cand_size) in candidates.into_iter().take(3) {
+            let Ok(zip_file) = archive.by_index(cand_idx) else {
+                continue;
+            };
+            let mut buf =
+                Vec::with_capacity((cand_size as usize).min(MAX_ENTRY_UNCOMPRESSED_BYTES as usize));
+            if zip_file
+                .take(MAX_ENTRY_UNCOMPRESSED_BYTES)
+                .read_to_end(&mut buf)
+                .is_err()
+            {
+                continue;
+            }
+            match image::load_from_memory(&buf) {
+                Ok(dyn_img) => {
+                    let thumb = dyn_img
+                        .resize(target, target * 2, image::imageops::FilterType::Triangle)
+                        .to_rgba8();
+                    let (tw, th) = thumb.dimensions();
+                    let raw = Bytes::from(thumb.into_raw());
+                    engine
+                        .cache
+                        .store_disk_thumbnail(&cache_key, target, tw, th, &raw);
+                    return Ok((tw, th, raw));
+                }
+                Err(e) => {
+                    last_err = format!("Failed decoding CBZ cover '{}': {}", cand_name, e);
+                }
+            }
+        }
+        Err(AetherError::ArchiveError(last_err))
     }
 }

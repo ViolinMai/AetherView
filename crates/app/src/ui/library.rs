@@ -1,19 +1,34 @@
 use crate::app::messages::{LibraryFilterMode, LibraryItemKind, Message};
 use crate::app::AetherApp;
 use crate::icons::{icon, IconKind};
-use crate::theme::{accent_button_style, canvas_backdrop_style, pill_toggle_style};
-use crate::ui::{tip, u_text};
-use crate::widgets::library_grid::{LibraryCardData, VirtualLibraryGrid};
-use iced::widget::{
-    button, column, container, horizontal_space, row, text_input, Column,
+use crate::theme::{
+    canvas_backdrop_style, icon_button_style, pill_button_style, pill_toggle_style,
 };
+use crate::ui::{tip, u_text_font};
+use crate::widgets::library_grid::{LibraryCardData, VirtualLibraryGrid};
+use iced::widget::{button, column, container, horizontal_space, row, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
+fn format_size_short(bytes: u64) -> String {
+    if bytes == 0 {
+        return String::new();
+    }
+    const MB: f64 = 1024.0 * 1024.0;
+    const KB: f64 = 1024.0;
+    if bytes as f64 >= MB {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else if bytes as f64 >= KB {
+        format!("{:.0} KB", bytes as f64 / KB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
 impl AetherApp {
-    /// GPU-Virtualized Manga / CBZ / PDF / Image-Folder Library Grid with Hero Header,
-    /// persistent tracking stats, Resume button, and instant portrait cover cards.
+    /// Clean, borderless Panels-style Manga / CBZ / PDF Library Grid directly on pure OLED black.
     pub fn view_library_grid(&self) -> Element<'_, Message> {
         let p = self.palette;
+        let folder_path = self.library_root.clone();
         let folder_name = self
             .library_root
             .as_ref()
@@ -22,17 +37,11 @@ impl AetherApp {
             .unwrap_or_else(|| "Library".into());
 
         let tracked = self.is_current_folder_tracked();
+        let pinned = self.is_current_folder_pinned();
         let (completed_count, total_count) = self.library_stats();
         let filtered_indices = self.filtered_library_indices();
         let filtered_count = filtered_indices.len();
 
-        let pct = if total_count > 0 {
-            ((completed_count as f32 / total_count as f32) * 100.0).round() as u32
-        } else {
-            0
-        };
-
-        // Determine best Resume / Back button label
         let (resume_icon, resume_label) = if let Some(sess) = &self.last_reading_session {
             let page_part = if sess.total_pages > 0 {
                 format!("P.{}/{}", sess.page_index + 1, sess.total_pages)
@@ -41,17 +50,21 @@ impl AetherApp {
             };
             (
                 IconKind::ArrowLeft,
-                format!("Back  ·  {}  ·  {}", Self::truncate_title_lib(&sess.title, 22), page_part),
+                format!("Resume · {}", page_part),
             )
         } else if let Some(idx) = self.tracked_resume_entry_index() {
             if let Some(entry) = self.library_items.get(idx) {
                 let pg = entry.saved_page.map(|n| n + 1).unwrap_or(1);
                 (
                     IconKind::Play,
-                    format!("Resume  ·  {}  ·  P.{}", Self::truncate_title_lib(&entry.title, 22), pg),
+                    format!(
+                        "Resume · {} (P.{})",
+                        Self::truncate_title_lib(&entry.title, 16),
+                        pg
+                    ),
                 )
             } else {
-                (IconKind::Play, "Resume Reading".into())
+                (IconKind::Play, "Resume".into())
             }
         } else if !self.library_items.is_empty() {
             (IconKind::Play, "Start Reading".into())
@@ -59,188 +72,276 @@ impl AetherApp {
             (IconKind::Play, "Open".into())
         };
 
-        let star_btn = tip(
-            button(
-                row![
-                    icon(
-                        if tracked {
-                            IconKind::StarFilled
-                        } else {
-                            IconKind::StarOutline
-                        },
-                        15.0,
-                    ),
-                    u_text(if tracked { "Tracked" } else { "Track Series" }).size(12),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+        let back_btn = tip(
+            button(icon(IconKind::ArrowLeft, 16.0))
+                .padding([6, 8])
+                .style(icon_button_style(p))
+                .on_press(Message::GoHome),
+            "Back to Reading Now",
+            iced::widget::tooltip::Position::Bottom,
+        );
+
+        let pin_btn = folder_path.clone().map(|fp| {
+            tip(
+                button(icon(
+                    if pinned {
+                        IconKind::PinFilled
+                    } else {
+                        IconKind::Pin
+                    },
+                    14.0,
+                ))
+                .padding([6, 8])
+                .style(icon_button_style(p))
+                .on_press(Message::TogglePinFolder(fp)),
+                if pinned {
+                    "Unpin from sidebar"
+                } else {
+                    "Pin to sidebar"
+                },
+                iced::widget::tooltip::Position::Bottom,
             )
-            .padding([6, 12])
-            .style(pill_toggle_style(p, tracked))
+        });
+
+        let track_btn = tip(
+            button(icon(
+                if tracked {
+                    IconKind::StarFilled
+                } else {
+                    IconKind::StarOutline
+                },
+                15.0,
+            ))
+            .padding([6, 8])
+            .style(icon_button_style(p))
             .on_press(Message::ToggleTrackCurrentFolder),
             if tracked {
-                "Stop tracking reading progress for this folder"
+                "Tracking enabled (click to pause)"
             } else {
-                "Track reading progress, Read badges & auto-resume for this folder"
+                "Track reading progress"
             },
             iced::widget::tooltip::Position::Bottom,
         );
 
-        let stats_text = if tracked {
-            format!(
-                "{} chapters   ·   {} read   ·   {}% complete   ·   Right-click a card to toggle Read",
-                total_count, completed_count, pct
-            )
-        } else {
-            format!("{} items in folder", total_count)
-        };
+        let mut heading_row = row![
+            back_btn,
+            self.txt_bold(folder_name).size(32).color(p.text_primary),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
 
-        let mut title_block = Column::new()
-            .spacing(4)
-            .push(
-                row![
-                    u_text(folder_name).size(24).color(p.text_primary),
-                    star_btn,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .push(u_text(stats_text).size(12).color(p.text_muted));
-
-        if tracked && total_count > 0 {
-            let ratio = (completed_count as f32 / total_count as f32).clamp(0.0, 1.0);
-            let fill_portions = (ratio * 1000.0).round() as u16;
-            let rest_portions = 1000u16.saturating_sub(fill_portions);
-            let bar = row![
-                container(horizontal_space())
-                    .width(Length::FillPortion(fill_portions.max(if ratio > 0.0 { 1 } else { 0 })))
-                    .height(Length::Fixed(4.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(p.accent)),
-                        border: Border {
-                            radius: 2.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
-                container(horizontal_space())
-                    .width(Length::FillPortion(rest_portions.max(1)))
-                    .height(Length::Fixed(4.0)),
-            ]
-            .width(Length::Fixed(280.0))
-            .height(Length::Fixed(4.0));
-
-            title_block = title_block.push(
-                container(bar)
-                    .width(Length::Fixed(280.0))
-                    .height(Length::Fixed(4.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
-                        border: Border {
-                            radius: 2.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
-            );
+        if let Some(pb) = pin_btn {
+            heading_row = heading_row.push(pb);
         }
+        heading_row = heading_row.push(track_btn);
 
         let resume_btn = button(
             row![
-                icon(resume_icon, 14.0),
-                u_text(resume_label).size(12),
+                icon(resume_icon, 13.0),
+                self.txt_med(resume_label).size(13).color(p.accent),
             ]
             .spacing(7)
             .align_y(Alignment::Center),
         )
-        .padding([8, 16])
-        .style(accent_button_style(p))
+        .padding([7, 13])
+        .style(pill_button_style(p))
         .on_press(Message::ResumeReading);
 
-        let mut controls_col = Column::new().spacing(8).align_x(Alignment::End);
-        controls_col = controls_col.push(
-            row![
-                resume_btn,
-                text_input("Filter chapters...", &self.library_filter)
-                    .on_input(Message::LibraryFilterChanged)
-                    .width(Length::Fixed(220.0))
-                    .size(12),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
+        let search_box = text_input("Filter...", &self.library_filter)
+            .on_input(Message::LibraryFilterChanged)
+            .padding([7, 12])
+            .size(13)
+            .style(move |_, _| text_input::Style {
+                background: Background::Color(p.bg_card),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 9.0.into(),
+                },
+                icon: p.text_muted,
+                placeholder: p.text_muted,
+                value: p.text_primary,
+                selection: p.bg_selected,
+            })
+            .width(Length::Fixed(164.0));
 
-        if tracked {
-            let mode_btn = |mode: LibraryFilterMode, label: &'static str| {
-                button(u_text(label).size(11))
-                    .padding([4, 10])
-                    .style(pill_toggle_style(p, self.library_filter_mode == mode))
-                    .on_press(Message::SetLibraryFilterMode(mode))
+        let select_btn = if self.library_select_mode {
+            button(self.txt_semi("Done").size(13).color(p.accent))
+                .padding([7, 14])
+                .style(pill_toggle_style(p, true))
+                .on_press(Message::ToggleLibrarySelectMode)
+        } else {
+            button(self.txt_med("Select").size(13).color(p.text_primary))
+                .padding([7, 14])
+                .style(pill_button_style(p))
+                .on_press(Message::ToggleLibrarySelectMode)
+        };
+
+        let mut sub_row = row![].spacing(8).align_y(Alignment::Center);
+        if self.library_select_mode || !self.library_selected.is_empty() {
+            let sel_count = self.library_selected.len();
+            let sel_paths: Vec<std::path::PathBuf> = self
+                .library_selected
+                .iter()
+                .filter_map(|&i| self.library_items.get(i).map(|e| e.path.clone()))
+                .collect();
+            let first_fav_path = sel_paths.first().cloned();
+            let status_txt = if sel_count == 0 {
+                "Click chapters to select · Shift+Click for range".to_string()
+            } else {
+                format!("{} selected", sel_count)
             };
+            sub_row = sub_row
+                .push(
+                    self.txt_semi(status_txt)
+                        .size(12)
+                        .color(if sel_count == 0 { p.text_muted } else { p.accent }),
+                )
+                .push(
+                    button(self.txt_med("Select All").size(12))
+                        .padding([5, 11])
+                        .style(pill_button_style(p))
+                        .on_press(Message::LibrarySelectAll),
+                );
+            if sel_count > 0 {
+                sub_row = sub_row
+                    .push(
+                        button(self.txt_med("Mark Read").size(12))
+                            .padding([5, 11])
+                            .style(pill_button_style(p))
+                            .on_press(Message::ContextMarkSelectedRead(true)),
+                    )
+                    .push(
+                        button(self.txt_med("Mark Unread").size(12))
+                            .padding([5, 11])
+                            .style(pill_button_style(p))
+                            .on_press(Message::ContextMarkSelectedRead(false)),
+                    );
+                if let Some(fp) = first_fav_path {
+                    sub_row = sub_row.push(
+                        button(self.txt_med("Favorite").size(12))
+                            .padding([5, 11])
+                            .style(pill_button_style(p))
+                            .on_press(Message::ContextToggleFavorite(fp)),
+                    );
+                }
+                sub_row = sub_row
+                    .push(
+                        button(self.txt_med("Hide").size(12))
+                            .padding([5, 11])
+                            .style(pill_button_style(p))
+                            .on_press(Message::ContextHidePaths(sel_paths.clone())),
+                    )
+                    .push(
+                        button(
+                            self.txt_med("Delete")
+                                .size(12)
+                                .color(Color::from_rgb8(255, 105, 97)),
+                        )
+                        .padding([5, 11])
+                        .style(pill_button_style(p))
+                        .on_press(Message::ContextDeleteChapters(sel_paths)),
+                    )
+                    .push(
+                        button(self.txt_med("Clear").size(12).color(p.text_muted))
+                            .padding([5, 11])
+                            .style(icon_button_style(p))
+                            .on_press(Message::LibraryClearSelection),
+                    );
+            }
+            sub_row = sub_row.push(
+                button(self.txt_semi("Done").size(12).color(p.accent))
+                    .padding([5, 11])
+                    .style(pill_toggle_style(p, true))
+                    .on_press(Message::ToggleLibrarySelectMode),
+            );
+        } else if tracked {
             let unread_count = total_count.saturating_sub(completed_count);
-            controls_col = controls_col.push(
-                row![
-                    u_text(format!("Showing {}/{}", filtered_count, total_count))
-                        .size(11)
-                        .color(p.text_muted),
-                    mode_btn(LibraryFilterMode::All, "All"),
-                    button(u_text(format!("Unread ({})", unread_count)).size(11))
-                        .padding([4, 10])
+            sub_row = sub_row
+                .push(
+                    button(self.txt_med("All").size(12))
+                        .padding([5, 11])
+                        .style(pill_toggle_style(
+                            p,
+                            self.library_filter_mode == LibraryFilterMode::All,
+                        ))
+                        .on_press(Message::SetLibraryFilterMode(LibraryFilterMode::All)),
+                )
+                .push(
+                    button(self.txt_med(format!("Unread {}", unread_count)).size(12))
+                        .padding([5, 11])
                         .style(pill_toggle_style(
                             p,
                             self.library_filter_mode == LibraryFilterMode::Unread,
                         ))
                         .on_press(Message::SetLibraryFilterMode(LibraryFilterMode::Unread)),
-                    button(u_text(format!("Read ({})", completed_count)).size(11))
-                        .padding([4, 10])
+                )
+                .push(
+                    button(self.txt_med(format!("Read {}", completed_count)).size(12))
+                        .padding([5, 11])
                         .style(pill_toggle_style(
                             p,
                             self.library_filter_mode == LibraryFilterMode::Read,
                         ))
                         .on_press(Message::SetLibraryFilterMode(LibraryFilterMode::Read)),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
+                );
         }
+        sub_row = sub_row
+            .push(horizontal_space())
+            .push(
+                u_text_font(
+                    if tracked {
+                        format!(
+                            "{} of {} chapters · {} read",
+                            filtered_count, total_count, completed_count
+                        )
+                    } else {
+                        format!("{} items", total_count)
+                    },
+                    self.font_set.regular,
+                )
+                .size(12)
+                .color(p.text_muted),
+            );
 
         let hero_header = container(
-            row![title_block, horizontal_space(), controls_col]
-                .spacing(16)
+            column![
+                row![
+                    heading_row,
+                    horizontal_space(),
+                    resume_btn,
+                    select_btn,
+                    search_box,
+                ]
+                .spacing(12)
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
+                sub_row,
+            ]
+            .spacing(12)
+            .width(Length::Fill),
         )
-        .padding([16, 24])
+        .padding([20, 32])
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(p.bg_bar)),
-            border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        });
+        .style(canvas_backdrop_style(p));
 
         let highlight_idx = self.active_library_highlight_index();
         let grid_widget = VirtualLibraryGrid {
             item_count: filtered_count,
             scroll_y: self.library_scroll_y,
             tracked,
+            select_mode: self.library_select_mode,
+            selected: &self.library_selected,
             bg_color: p.bg_canvas,
-            card_bg_color: p.bg_sidebar,
-            border_color: p.border,
+            card_bg_color: p.bg_card,
             accent_color: p.accent,
             text_primary: p.text_primary,
             text_muted: p.text_muted,
+            font_bold: self.font_set.bold,
+            font_regular: self.font_set.regular,
             card_for: Box::new(move |pos: usize| {
                 let entry_idx = filtered_indices[pos];
                 let entry = &self.library_items[entry_idx];
-                let badge_color = match entry.kind {
-                    LibraryItemKind::Cbz => p.accent,
-                    LibraryItemKind::Pdf => Color::from_rgb8(248, 113, 113),
-                    LibraryItemKind::ImageFolder => Color::from_rgb8(74, 222, 128),
-                };
                 let cover = self.library_covers.peek(&entry.path).cloned();
                 let is_active = highlight_idx == Some(entry_idx);
                 let progress_ratio = match (entry.completed, entry.saved_page, entry.total_pages) {
@@ -250,13 +351,36 @@ impl AetherApp {
                     }
                     _ => None,
                 };
-                let progress_label = if entry.completed {
-                    "Completed".to_string()
+                let size_str = format_size_short(entry.file_size_bytes);
+                let pages_str = match entry.total_pages {
+                    Some(t) if t > 0 => format!("{} pages", t),
+                    _ => String::new(),
+                };
+                let meta_line = if entry.completed {
+                    if !size_str.is_empty() && !pages_str.is_empty() {
+                        format!("{} · {} · Read", size_str, pages_str)
+                    } else if !pages_str.is_empty() {
+                        format!("{} · Read", pages_str)
+                    } else {
+                        "Read".to_string()
+                    }
+                } else if let Some(r) = progress_ratio {
+                    let pct = (r * 100.0).round() as u32;
+                    if !size_str.is_empty() && !pages_str.is_empty() {
+                        format!("{} · {} · {}%", size_str, pages_str, pct)
+                    } else if !pages_str.is_empty() {
+                        format!("{} · {}%", pages_str, pct)
+                    } else {
+                        format!("{}%", pct)
+                    }
+                } else if !size_str.is_empty() && !pages_str.is_empty() {
+                    format!("{} · {}", size_str, pages_str)
+                } else if !size_str.is_empty() {
+                    format!("{} · {}", size_str, entry.kind.badge())
                 } else {
-                    match (entry.saved_page, entry.total_pages) {
-                        (Some(pg), Some(tot)) if tot > 0 => format!("P.{} / {}", pg + 1, tot),
-                        (Some(pg), None) => format!("P.{}", pg + 1),
-                        _ => String::new(),
+                    match entry.kind {
+                        LibraryItemKind::ImageFolder => "Images".to_string(),
+                        other => other.badge().to_string(),
                     }
                 };
                 LibraryCardData {
@@ -264,12 +388,13 @@ impl AetherApp {
                     chapter_badge: entry.chapter_badge.clone(),
                     title: entry.title.clone(),
                     badge: entry.kind.badge(),
-                    badge_color,
                     cover,
                     is_active,
                     is_completed: entry.completed,
+                    is_new: entry.is_new,
+                    is_favorite: entry.is_favorite,
                     progress_ratio,
-                    progress_label,
+                    meta_line,
                 }
             }),
         };

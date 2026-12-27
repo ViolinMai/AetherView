@@ -1,30 +1,61 @@
+mod home;
 mod library;
 mod panels;
 mod sidebar;
 
-use crate::app::messages::{ActiveContentType, Message};
+use crate::app::messages::{ActiveContentType, ContextMenuTarget, Message};
 use crate::app::AetherApp;
 use crate::icons::{icon, IconKind};
 use crate::theme::{
     accent_button_style, canvas_backdrop_style, card_style, drop_zone_overlay_style,
-    floating_hud_pill_style, icon_button_style, icon_toggle_style, pill_button_style,
-    sidebar_style, tab_button_style, top_bar_style, UiPalette, ACCENT_SWATCHES, HEADER_HEIGHT,
+    floating_hud_pill_style, icon_button_style, pill_button_style, scrim_icon_button_style,
+    scrim_pill_button_style, sidebar_style, top_bar_style, UiPalette, ACCENT_SWATCHES,
+    HEADER_HEIGHT, TOP_SCRIM_HEIGHT,
 };
 use crate::widgets::color_picker::ColorPicker;
 use crate::widgets::doc_viewport::DocumentViewport;
 use crate::widgets::image_viewport::InteractiveViewport;
 use crate::widgets::slide_overlay::SlideOverlay;
-use aether_core::{AppMode, ReadingDirection, UiThemePreset, ZoomMode};
+use aether_core::{AppMode, ServerAutoStart, UiFontStyle, UiThemePreset, ZoomMode};
 use iced::widget::text::{IntoFragment, Shaping, Wrapping};
 use iced::widget::{
-    button, column, container, horizontal_space, image as iced_image, row, scrollable, slider,
-    text, text_input, tooltip, vertical_space, Column, Row, Stack,
+    button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
+    tooltip, vertical_space, Column, Row, Stack,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Vector};
+use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
 
-/// Unicode / Arabic-safe text helper using `Shaping::Advanced` (HarfBuzz + BiDi + font fallback).
+/// Prepends Unicode LRM (`\u{200E}`) so Arabic/BiDi lines stay strictly left-aligned
+/// while preserving proper Arabic cursive shaping via HarfBuzz.
+pub fn force_ltr_str(s: &str) -> String {
+    if s.is_ascii() || s.starts_with('\u{200E}') {
+        s.to_string()
+    } else {
+        format!("\u{200E}{s}")
+    }
+}
+
+/// Unicode / Arabic-safe LTR text helper using `Shaping::Advanced` (HarfBuzz + BiDi + font fallback).
 pub fn u_text<'a>(content: impl IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(content).shaping(Shaping::Advanced)
+    let frag = content.into_fragment();
+    if frag.is_ascii() || frag.starts_with('\u{200E}') {
+        text(frag).shaping(Shaping::Advanced)
+    } else {
+        text(format!("\u{200E}{frag}")).shaping(Shaping::Advanced)
+    }
+}
+
+pub fn u_text_font<'a>(
+    content: impl IntoFragment<'a>,
+    font: iced::Font,
+) -> iced::widget::Text<'a> {
+    let frag = content.into_fragment();
+    if frag.is_ascii() || frag.starts_with('\u{200E}') {
+        text(frag).font(font).shaping(Shaping::Advanced)
+    } else {
+        text(format!("\u{200E}{frag}"))
+            .font(font)
+            .shaping(Shaping::Advanced)
+    }
 }
 
 /// Sleek dark hover tooltip explaining any button, filter, or export format.
@@ -62,6 +93,22 @@ pub fn tip<'a>(
 }
 
 impl AetherApp {
+    pub fn txt<'a>(&self, content: impl IntoFragment<'a>) -> iced::widget::Text<'a> {
+        u_text_font(content, self.font_set.regular)
+    }
+
+    pub fn txt_med<'a>(&self, content: impl IntoFragment<'a>) -> iced::widget::Text<'a> {
+        u_text_font(content, self.font_set.medium)
+    }
+
+    pub fn txt_semi<'a>(&self, content: impl IntoFragment<'a>) -> iced::widget::Text<'a> {
+        u_text_font(content, self.font_set.semibold)
+    }
+
+    pub fn txt_bold<'a>(&self, content: impl IntoFragment<'a>) -> iced::widget::Text<'a> {
+        u_text_font(content, self.font_set.bold)
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         let p = self.palette;
 
@@ -94,7 +141,7 @@ impl AetherApp {
             let bot_visible = bot_eased > 0.01;
             let bot_interactive = bot_eased > 0.18;
 
-            let top_offset = -(HEADER_HEIGHT + 8.0) * (1.0 - top_eased);
+            let top_offset = -(TOP_SCRIM_HEIGHT + 8.0) * (1.0 - top_eased);
             let bottom_offset = 64.0 * (1.0 - bot_eased);
 
             let top_bar_overlay = SlideOverlay::new(
@@ -194,52 +241,37 @@ impl AetherApp {
 
             stack.width(Length::Fill).height(Length::Fill).into()
         } else {
-            // Library & Empty Start Screen: keep header bar docked cleanly at top.
-            let mut root = Column::new()
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .push(self.view_header_bar(p));
-
-            if let Some(err) = &self.error_banner {
-                root = root.push(
-                    container(
-                        row![
-                            u_text(format!("Error: {}", err))
-                                .size(12)
-                                .wrapping(Wrapping::None)
-                                .color(Color::from_rgb8(254, 202, 202)),
-                            horizontal_space(),
-                        ]
-                        .padding([4, 12]),
-                    )
-                    .width(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color::from_rgb8(127, 29, 29))),
-                        ..Default::default()
-                    }),
-                );
-            }
-
-            root.push(self.view_active_canvas()).into()
+            // Home Hub & Manga Library View: seamless Panels-style split shell (no detached top bar!).
+            let main_content = match self.content_type {
+                ActiveContentType::Library => self.view_library_grid(),
+                _ => self.view_home_main(),
+            };
+            self.view_home_split_shell(main_content)
         };
 
-        if self.show_settings_modal {
-            Stack::new()
-                .push(base_layout)
-                .push(self.view_settings_modal(p))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+        // Invariant 3-slot Stack preserves slot 0's widget::Tree (all scrollable offsets & GridState!)
+        // when Context Menu or Settings/Diagnostics modals open or close.
+        let modal_layer: Element<'_, Message> = if self.show_settings_modal {
+            self.view_settings_modal(p)
         } else if self.show_diagnostics_modal {
-            Stack::new()
-                .push(base_layout)
-                .push(self.view_compatibility_modal(p))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+            self.view_compatibility_modal(p)
         } else {
-            base_layout
-        }
+            row![].into()
+        };
+
+        let ctx_layer: Element<'_, Message> = if let Some(menu) = &self.context_menu {
+            self.view_context_menu_overlay(p, menu)
+        } else {
+            row![].into()
+        };
+
+        Stack::new()
+            .push(base_layout)
+            .push(modal_layer)
+            .push(ctx_layer)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_header_bar(&self, p: UiPalette) -> Element<'_, Message> {
@@ -247,7 +279,7 @@ impl AetherApp {
             tip(
                 button(icon(IconKind::OpenFile, 16.0))
                     .padding([6, 8])
-                    .style(icon_button_style(p))
+                    .style(scrim_icon_button_style(false, false))
                     .on_press(Message::RequestOpenFiles),
                 "Open File (Ctrl+O)",
                 tooltip::Position::Bottom,
@@ -255,7 +287,7 @@ impl AetherApp {
             tip(
                 button(icon(IconKind::OpenFolder, 16.0))
                     .padding([6, 8])
-                    .style(icon_button_style(p))
+                    .style(scrim_icon_button_style(false, false))
                     .on_press(Message::RequestOpenDirectory),
                 "Open Folder / Manga Library",
                 tooltip::Position::Bottom,
@@ -268,7 +300,7 @@ impl AetherApp {
             left_group = left_group.push(tip(
                 button(icon(IconKind::Home, 16.0))
                     .padding([6, 8])
-                    .style(icon_button_style(p))
+                    .style(scrim_icon_button_style(false, false))
                     .on_press(Message::GoHome),
                 "Home — Tracked Series",
                 tooltip::Position::Bottom,
@@ -279,7 +311,7 @@ impl AetherApp {
             left_group = left_group.push(tip(
                 button(icon(IconKind::Library, 16.0))
                     .padding([6, 8])
-                    .style(icon_button_style(p))
+                    .style(scrim_icon_button_style(false, false))
                     .on_press(Message::ReturnToLibrary),
                 "Back to Folder Library",
                 tooltip::Position::Bottom,
@@ -291,13 +323,13 @@ impl AetherApp {
                 button(
                     row![
                         icon(IconKind::ArrowLeft, 14.0),
-                        u_text("Back").size(11),
+                        u_text("Back").size(11).color(Color::WHITE),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
                 )
                 .padding([5, 10])
-                .style(accent_button_style(p))
+                .style(scrim_pill_button_style())
                 .on_press(Message::ResumeReading),
                 "Return to where you left off (Esc)",
                 tooltip::Position::Bottom,
@@ -316,7 +348,7 @@ impl AetherApp {
                     16.0,
                 ))
                 .padding([6, 8])
-                .style(icon_toggle_style(p, is_tracked))
+                .style(scrim_icon_button_style(is_tracked, true))
                 .on_press(Message::ToggleTrackCurrentFolder),
                 if is_tracked {
                     "Tracking enabled ★ — Saves progress, Read badges & auto-resume (click to pause)"
@@ -335,7 +367,7 @@ impl AetherApp {
         left_group = left_group.push(tip(
             button(icon(fs_icon, 16.0))
                 .padding([6, 8])
-                .style(icon_toggle_style(p, self.is_fullscreen))
+                .style(scrim_icon_button_style(self.is_fullscreen, false))
                 .on_press(Message::ToggleFullscreen),
             if self.is_fullscreen {
                 "Exit Fullscreen (Double-Click / Esc)"
@@ -405,39 +437,26 @@ impl AetherApp {
                         button(
                             row![
                                 icon(layout_icon, 15.0),
-                                u_text(self.doc_layout_mode.label()).size(11),
+                                u_text(self.doc_layout_mode.label())
+                                    .size(11)
+                                    .color(Color::WHITE),
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
                         )
                         .padding([5, 8])
-                        .style(pill_button_style(p))
+                        .style(scrim_pill_button_style())
                         .on_press(Message::CycleDocLayoutMode),
                         "Cycle Layout: Scroll / Single / Spread (D)",
                         tooltip::Position::Bottom,
                     ));
-
-                    if self.content_type == ActiveContentType::Cbz {
-                        let dir_label = match self.cbz_direction {
-                            ReadingDirection::RightToLeft => "RTL",
-                            ReadingDirection::LeftToRight => "LTR",
-                        };
-                        right_group = right_group.push(tip(
-                            button(u_text(dir_label).size(11))
-                                .padding([5, 8])
-                                .style(pill_button_style(p))
-                                .on_press(Message::ToggleReadingDirection),
-                            "Reading Direction: RTL Manga / LTR Western (R)",
-                            tooltip::Position::Bottom,
-                        ));
-                    }
 
                     if self.content_type == ActiveContentType::Pdf {
                         right_group = right_group
                             .push(tip(
                                 button(icon(IconKind::Search, 16.0))
                                     .padding([6, 8])
-                                    .style(icon_button_style(p))
+                                    .style(scrim_icon_button_style(false, false))
                                     .on_press(Message::OpenSearch),
                                 "Search Inside PDF (Ctrl+F)",
                                 tooltip::Position::Bottom,
@@ -445,7 +464,7 @@ impl AetherApp {
                             .push(tip(
                                 button(icon(IconKind::RotateCw, 16.0))
                                     .padding([6, 8])
-                                    .style(icon_button_style(p))
+                                    .style(scrim_icon_button_style(false, false))
                                     .on_press(Message::DocRotateCw),
                                 "Rotate Pages 90° CW",
                                 tooltip::Position::Bottom,
@@ -463,7 +482,7 @@ impl AetherApp {
                         .push(tip(
                             button(icon(IconKind::RotateCw, 16.0))
                                 .padding([6, 8])
-                                .style(icon_button_style(p))
+                                .style(scrim_icon_button_style(false, false))
                                 .on_press(Message::DocRotateCw),
                             "Rotate 90° CW (Ctrl+R)",
                             tooltip::Position::Bottom,
@@ -471,7 +490,7 @@ impl AetherApp {
                         .push(tip(
                             button(icon(IconKind::Crop, 16.0))
                                 .padding([6, 8])
-                                .style(icon_toggle_style(p, is_edit))
+                                .style(scrim_icon_button_style(is_edit, false))
                                 .on_press(Message::SetMode(next_edit)),
                             "Image Editor & Crop (E)",
                             tooltip::Position::Bottom,
@@ -491,7 +510,7 @@ impl AetherApp {
                 .push(tip(
                     button(icon(IconKind::OcrScan, 16.0))
                         .padding([6, 8])
-                        .style(icon_toggle_style(p, is_ocr))
+                        .style(scrim_icon_button_style(is_ocr, false))
                         .on_press(if is_ocr {
                             Message::SetMode(next_ocr_mode)
                         } else {
@@ -503,10 +522,10 @@ impl AetherApp {
                 .push(tip(
                     button(icon(IconKind::InfoCircle, 16.0))
                         .padding([6, 8])
-                        .style(icon_toggle_style(
-                            p,
+                        .style(scrim_icon_button_style(
                             self.config.show_info_panel
                                 && !matches!(self.mode, AppMode::ImageEditor | AppMode::OcrInspector),
+                            false,
                         ))
                         .on_press(Message::ToggleInfoPanel),
                     "Properties & GPU Telemetry (I)",
@@ -515,7 +534,7 @@ impl AetherApp {
                 .push(tip(
                     button(icon(IconKind::SidebarMenu, 16.0))
                         .padding([6, 8])
-                        .style(icon_toggle_style(p, self.config.show_sidebar))
+                        .style(scrim_icon_button_style(self.config.show_sidebar, false))
                         .on_press(Message::ToggleSidebar),
                     "Toggle Sidebar (Tab / B)",
                     tooltip::Position::Bottom,
@@ -526,7 +545,7 @@ impl AetherApp {
         right_group = right_group.push(tip(
             button(icon(IconKind::Settings, 16.0))
                 .padding([6, 8])
-                .style(icon_toggle_style(p, self.show_settings_modal))
+                .style(scrim_icon_button_style(self.show_settings_modal, false))
                 .on_press(Message::ToggleSettingsModal),
             "Theme & Color Settings (Ctrl+Alt+S)",
             tooltip::Position::Bottom,
@@ -542,7 +561,7 @@ impl AetherApp {
             u_text(title_str)
                 .size(12)
                 .wrapping(Wrapping::None)
-                .color(p.text_primary),
+                .color(Color::WHITE),
         )
         .width(Length::Fill)
         .height(Length::Fixed(HEADER_HEIGHT))
@@ -550,9 +569,12 @@ impl AetherApp {
         .center_y(Length::Fill)
         .padding([0, 230]);
 
-        container(Stack::new().push(title_overlay).push(controls_row))
+        let header_stack = Stack::new().push(title_overlay).push(controls_row);
+
+        // True cinema-grade top dimming gradient scrim (fades smoothly to 0% alpha — zero solid bar!)
+        container(column![header_stack, vertical_space()].width(Length::Fill))
             .width(Length::Fill)
-            .height(Length::Fixed(HEADER_HEIGHT))
+            .height(Length::Fixed(TOP_SCRIM_HEIGHT))
             .style(top_bar_style(p))
             .into()
     }
@@ -676,7 +698,7 @@ impl AetherApp {
             zoom_row = zoom_row.push(tip(
                 button(icon(IconKind::FitWidth, 14.0))
                     .padding([5, 7])
-                    .style(icon_toggle_style(p, self.doc_page_gap == 0.0))
+                    .style(scrim_icon_button_style(self.doc_page_gap == 0.0, false))
                     .on_press(Message::ToggleDocGap),
                 "Toggle Seamless Webtoon / Page Gap",
                 tooltip::Position::Top,
@@ -803,317 +825,77 @@ impl AetherApp {
                     selected_ocr_words: selected_words,
                 })
             }
-            ActiveContentType::None => self.view_empty_state(p),
+            ActiveContentType::None => self.view_home_main(),
         }
     }
 
-    fn view_empty_state(&self, p: UiPalette) -> Element<'_, Message> {
-        let tracked_folders = self.tracker.tracked_folders_sorted();
-        let now_secs = aether_core::tracking::current_unix_secs();
-
-        let hero = column![
-            u_text("AetherView").size(30).color(p.text_primary),
-            u_text("Drop images, PDFs, CBZ archives, or a manga folder anywhere")
-                .size(13)
-                .color(p.text_muted),
-            row![
-                button(
-                    row![icon(IconKind::OpenFile, 16.0), u_text("Open File").size(13)]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                )
-                .padding([9, 18])
-                .style(accent_button_style(p))
-                .on_press(Message::RequestOpenFiles),
-                button(
-                    row![
-                        icon(IconKind::OpenFolder, 16.0),
-                        u_text("Open Folder / Library").size(13)
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding([9, 18])
-                .style(pill_button_style(p))
-                .on_press(Message::RequestOpenDirectory),
-            ]
-            .spacing(12),
-            u_text("Double-Click / F Fullscreen  ·  Ctrl+Alt+S Settings  ·  E Edit  ·  Ctrl+F Search  ·  [ / ] Chapters")
-                .size(11)
-                .color(p.text_muted),
-        ]
-        .spacing(14)
-        .align_x(Alignment::Center);
-
-        if tracked_folders.is_empty() {
-            return container(hero)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(canvas_backdrop_style(p))
-                .into();
-        }
-
-        // Responsive Tracked Series Shelf right on the Home screen!
-        let avail_w = (self.window_width - 72.0).max(340.0);
-        let card_w: f32 = 340.0;
-        let spacing: f32 = 16.0;
-        let cols = ((avail_w + spacing) / (card_w + spacing))
-            .floor()
-            .max(1.0) as usize;
-
-        let mut grid = Column::new().spacing(spacing);
-        for chunk in tracked_folders.chunks(cols) {
-            let mut r = Row::new().spacing(spacing);
-            for folder in chunk {
-                let path = std::path::PathBuf::from(&folder.folder_path);
-                let completed = folder.chapters.values().filter(|c| c.completed).count();
-                let total_ch = folder.cached_total_chapters.max(folder.chapters.len());
-                let ratio = if total_ch > 0 {
-                    (completed as f32 / total_ch as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let pct = (ratio * 100.0).round() as u32;
-                let when = aether_core::tracking::format_relative_timestamp(folder.updated_at, now_secs);
-
-                let cover_view: Element<'_, Message> =
-                    if let Some((_, _, handle)) = self.home_series_covers.get(&folder.folder_path) {
-                        iced_image(handle.clone())
-                            .width(Length::Fixed(88.0))
-                            .height(Length::Fixed(126.0))
-                            .content_fit(ContentFit::Cover)
-                            .into()
-                    } else {
-                        container(icon(IconKind::Library, 22.0))
-                            .width(Length::Fixed(88.0))
-                            .height(Length::Fixed(126.0))
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill)
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(p.bg_canvas)),
-                                border: Border {
-                                    color: p.border,
-                                    width: 1.0,
-                                    radius: 6.0.into(),
-                                },
-                                ..Default::default()
-                            })
-                            .into()
-                    };
-
-                let last_ch_label = folder
-                    .last_chapter_title
-                    .clone()
-                    .or_else(|| folder.last_chapter_key.clone())
-                    .unwrap_or_else(|| "Not started yet".into());
-                let page_label = if folder.last_total_pages > 0 {
-                    format!(
-                        "{}  ·  P.{} / {}",
-                        Self::truncate_title(&last_ch_label, 20),
-                        folder.last_page + 1,
-                        folder.last_total_pages
-                    )
-                } else if folder.last_chapter_key.is_some() {
-                    format!(
-                        "{}  ·  P.{}",
-                        Self::truncate_title(&last_ch_label, 22),
-                        folder.last_page + 1
-                    )
-                } else {
-                    last_ch_label
-                };
-
-                let fill_p = (ratio * 1000.0).round() as u16;
-                let rest_p = 1000u16.saturating_sub(fill_p);
-                let progress_bar = container(
-                    row![
-                        container(horizontal_space())
-                            .width(Length::FillPortion(fill_p.max(if ratio > 0.0 { 1 } else { 0 })))
-                            .height(Length::Fixed(4.0))
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(p.accent)),
-                                border: Border {
-                                    radius: 2.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            }),
-                        container(horizontal_space())
-                            .width(Length::FillPortion(rest_p.max(1)))
-                            .height(Length::Fixed(4.0)),
-                    ]
-                    .width(Length::Fill)
-                    .height(Length::Fixed(4.0)),
-                )
-                .width(Length::Fill)
-                .height(Length::Fixed(4.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
-                    border: Border {
-                        radius: 2.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-
-                let mut meta_badges = row![
-                    u_text(format!("{}/{} read ({}%)", completed, total_ch, pct))
-                        .size(10)
-                        .color(p.text_muted),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center);
-
-                if let Some(z) = folder.saved_zoom {
-                    if (z - 1.0).abs() > 0.02 {
-                        meta_badges = meta_badges.push(
-                            container(
-                                u_text(format!("{:.0}%", z * 100.0))
-                                    .size(9)
-                                    .color(p.accent),
-                            )
-                            .padding([1, 5])
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(p.accent_soft)),
-                                border: Border {
-                                    color: p.accent_border,
-                                    width: 1.0,
-                                    radius: 4.0.into(),
-                                },
-                                ..Default::default()
-                            }),
-                        );
-                    }
-                }
-                if !when.is_empty() {
-                    meta_badges = meta_badges
-                        .push(horizontal_space())
-                        .push(u_text(when).size(10).color(p.text_muted));
-                }
-
-                let details = column![
-                    row![
-                        u_text(Self::truncate_title(&folder.display_name, 22))
-                            .size(14)
-                            .color(p.text_primary)
-                            .wrapping(Wrapping::None),
-                        horizontal_space(),
-                        tip(
-                            button(icon(IconKind::StarFilled, 13.0))
-                                .padding([3, 5])
-                                .style(icon_button_style(p))
-                                .on_press(Message::UntrackFolderPath(path.clone())),
-                            "Remove from Tracked Series",
-                            tooltip::Position::Top,
-                        ),
-                    ]
-                    .align_y(Alignment::Center),
-                    u_text(page_label)
-                        .size(11)
-                        .color(p.text_muted)
-                        .wrapping(Wrapping::None),
-                    progress_bar,
-                    meta_badges,
-                    vertical_space(),
-                    row![
-                        button(
-                            row![icon(IconKind::Play, 11.0), u_text("Continue").size(11)]
-                                .spacing(5)
-                                .align_y(Alignment::Center),
-                        )
-                        .padding([5, 11])
-                        .style(accent_button_style(p))
-                        .on_press(Message::OpenTrackedSeries {
-                            folder_path: path.clone(),
-                            resume_directly: true,
-                        }),
-                        button(
-                            row![icon(IconKind::Library, 11.0), u_text("Grid").size(11)]
-                                .spacing(5)
-                                .align_y(Alignment::Center),
-                        )
-                        .padding([5, 10])
-                        .style(pill_button_style(p))
-                        .on_press(Message::OpenTrackedSeries {
-                            folder_path: path,
-                            resume_directly: false,
-                        }),
-                    ]
-                    .spacing(6),
-                ]
-                .spacing(6)
-                .width(Length::Fill)
-                .height(Length::Fixed(126.0));
-
-                let card = container(
-                    row![cover_view, details]
-                        .spacing(12)
-                        .align_y(Alignment::Center),
-                )
-                .width(Length::Fixed(card_w))
-                .padding(10)
-                .style(card_style(p));
-
-                r = r.push(card);
-            }
-            grid = grid.push(r);
-        }
-
-        let shelf = column![
-            row![
-                icon(IconKind::StarFilled, 16.0),
-                u_text("Tracked Series").size(16).color(p.text_primary),
-                u_text(format!("({})", tracked_folders.len()))
-                    .size(12)
-                    .color(p.text_muted),
-                horizontal_space(),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            grid,
-        ]
-        .spacing(14)
-        .width(Length::Fill);
-
-        container(
-            scrollable(
-                column![hero, shelf]
-                    .spacing(34)
-                    .align_x(Alignment::Center)
-                    .padding([36, 36])
-                    .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(canvas_backdrop_style(p))
-        .into()
-    }
-
-    /// Sleek Theme & Custom Accent Color Picker Modal opened with `Ctrl+Alt+S`.
+    /// Borderless Apple/Panels-style Appearance, Typography & LAN Manga Server sheet (`Ctrl+Alt+S`).
     fn view_settings_modal(&self, p: UiPalette) -> Element<'_, Message> {
         let [r, g, b] = self.config.accent_rgb;
         let hex_label = format!("#{:02X}{:02X}{:02X}", r, g, b);
 
+        let seg_style = |active: bool| {
+            move |_theme: &iced::Theme, status: button::Status| {
+                let bg = if active {
+                    p.bg_selected
+                } else if matches!(status, button::Status::Hovered) {
+                    p.bg_card_hover
+                } else {
+                    Color::TRANSPARENT
+                };
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    text_color: if active { p.text_primary } else { p.text_muted },
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }
+            }
+        };
+
         let theme_row = UiThemePreset::ALL
             .into_iter()
-            .fold(row![].spacing(6), |row_acc, preset| {
+            .fold(row![].spacing(4), |row_acc, preset| {
+                let active = self.config.ui_theme == preset;
                 row_acc.push(
-                    button(u_text(preset.label()).size(11))
-                        .width(Length::Fill)
-                        .padding([6, 4])
-                        .style(tab_button_style(p, self.config.ui_theme == preset))
-                        .on_press(Message::SetUiTheme(preset)),
+                    button(
+                        self.txt_med(preset.label())
+                            .size(12)
+                            .width(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 4])
+                    .style(seg_style(active))
+                    .on_press(Message::SetUiTheme(preset)),
+                )
+            });
+
+        let font_row = UiFontStyle::ALL
+            .into_iter()
+            .fold(row![].spacing(4), |row_acc, fs| {
+                let active = self.config.font_style == fs;
+                let preview_font = crate::theme::font_set_for(fs).bold;
+                row_acc.push(
+                    button(
+                        u_text_font(fs.label(), preview_font)
+                            .size(12)
+                            .width(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 6])
+                    .style(seg_style(active))
+                    .on_press(Message::SetFontStyle(fs)),
                 )
             });
 
         let swatch_row = ACCENT_SWATCHES
             .into_iter()
-            .fold(row![].spacing(6), |row_acc, (name, rgb)| {
+            .fold(row![].spacing(8), |row_acc, (name, rgb)| {
                 let is_cur = self.config.accent_rgb == rgb;
                 let col = Color::from_rgb8(rgb[0], rgb[1], rgb[2]);
                 row_acc.push(tip(
@@ -1123,11 +905,11 @@ impl AetherApp {
                             background: Some(Background::Color(col)),
                             border: Border {
                                 color: if is_cur {
-                                    p.text_primary
+                                    Color::WHITE
                                 } else {
-                                    Color::from_rgba(1.0, 1.0, 1.0, 0.22)
+                                    Color::TRANSPARENT
                                 },
-                                width: if is_cur { 2.5 } else { 1.0 },
+                                width: if is_cur { 2.5 } else { 0.0 },
                                 radius: 12.0.into(),
                             },
                             ..Default::default()
@@ -1139,14 +921,14 @@ impl AetherApp {
             });
 
         let preview_swatch = container(row![])
-            .width(Length::Fixed(34.0))
-            .height(Length::Fixed(22.0))
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(18.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(p.accent)),
                 border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius: 5.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 6.0.into(),
                 },
                 ..Default::default()
             });
@@ -1157,83 +939,299 @@ impl AetherApp {
             val: self.accent_hsv.2,
         };
 
+        let server_badge_color = if self.manga_server_running {
+            Color::from_rgb8(48, 209, 88)
+        } else {
+            p.text_muted
+        };
+        let port_presets = crate::server::UNCOMMON_PORT_PRESETS
+            .into_iter()
+            .fold(row![].spacing(4), |acc, pt| {
+                let active = self.config.manga_server_port == pt;
+                acc.push(
+                    button(self.txt_med(format!(":{pt}")).size(11))
+                        .padding([5, 8])
+                        .style(seg_style(active))
+                        .on_press(Message::SetMangaServerPort(pt)),
+                )
+            });
+
+        let autostart_row = ServerAutoStart::ALL
+            .into_iter()
+            .fold(row![].spacing(4), |acc, mode| {
+                let active = self.config.manga_server_autostart == mode;
+                acc.push(
+                    button(
+                        self.txt_med(mode.label())
+                            .size(11)
+                            .width(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 4])
+                    .style(seg_style(active))
+                    .on_press(Message::SetServerAutoStart(mode)),
+                )
+            });
+
+        let srv_btn_style = move |_t: &iced::Theme, status: button::Status| button::Style {
+            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                p.bg_selected
+            } else {
+                p.bg_card_hover
+            })),
+            text_color: p.text_primary,
+            border: Border {
+                radius: 8.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut server_col = column![
+            row![
+                container(row![])
+                    .width(Length::Fixed(8.0))
+                    .height(Length::Fixed(8.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(server_badge_color)),
+                        border: Border {
+                            radius: 4.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                self.txt_semi(if self.manga_server_running {
+                    "Manga LAN Server · Running"
+                } else {
+                    "Manga LAN Server · Off"
+                })
+                .size(13)
+                .color(p.text_primary),
+                horizontal_space(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                if self.manga_server_running {
+                    button(
+                        self.txt_med("Stop")
+                            .size(12)
+                            .color(Color::from_rgb8(255, 105, 97)),
+                    )
+                    .padding([6, 12])
+                    .style(srv_btn_style)
+                    .on_press(Message::StopMangaServer)
+                } else {
+                    button(self.txt_med("Start").size(12).color(p.accent))
+                        .padding([6, 12])
+                        .style(srv_btn_style)
+                        .on_press(Message::ToggleMangaServer)
+                },
+                button(self.txt_med("Restart").size(12).color(p.text_primary))
+                    .padding([6, 12])
+                    .style(srv_btn_style)
+                    .on_press(Message::RestartMangaServer),
+                button(
+                    self.txt_med("Clear Port")
+                        .size(12)
+                        .color(Color::from_rgb8(255, 159, 10)),
+                )
+                .padding([6, 12])
+                .style(srv_btn_style)
+                .on_press(Message::ClearMangaServerPort),
+                button(self.txt_med("Free Port").size(12).color(p.accent))
+                    .padding([6, 10])
+                    .style(srv_btn_style)
+                    .on_press(Message::PickFreeMangaServerPort),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            column![
+                self.txt("Auto-Start").size(11).color(p.text_muted),
+                autostart_row,
+            ]
+            .spacing(6),
+            column![
+                row![
+                    self.txt("Port (Uncommon)").size(11).color(p.text_muted),
+                    horizontal_space(),
+                    self.txt_med(format!(":{}", self.config.manga_server_port))
+                        .size(11)
+                        .color(p.text_primary),
+                ],
+                port_presets,
+            ]
+            .spacing(6),
+            row![
+                self.txt(&self.manga_server_url)
+                    .size(12)
+                    .color(if self.manga_server_running { p.accent } else { p.text_muted }),
+                horizontal_space(),
+                button(self.txt_med("Copy URL").size(11).color(p.accent))
+                    .padding([5, 10])
+                    .style(icon_button_style(p))
+                    .on_press(Message::CopyMangaServerUrl),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10);
+
+        if let Some(note) = &self.manga_server_notice {
+            server_col = server_col.push(
+                self.txt(note)
+                    .size(11)
+                    .color(Color::from_rgb8(48, 209, 88)),
+            );
+        }
+        if let Some(err) = &self.manga_server_error {
+            server_col = server_col.push(
+                self.txt(format!("Error: {}", err))
+                    .size(11)
+                    .color(Color::from_rgb8(255, 105, 97)),
+            );
+        }
+
+        let section_box_style = move |_: &iced::Theme| container::Style {
+            background: Some(Background::Color(if p.is_light {
+                Color::from_rgb8(242, 242, 247)
+            } else {
+                Color::from_rgb8(28, 28, 30)
+            })),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        };
+
+        let sheet_bg = if p.is_light {
+            Color::WHITE
+        } else {
+            Color::from_rgb8(20, 20, 22)
+        };
+
         let modal_card = container(
             column![
                 row![
-                    u_text("Appearance & Settings (Ctrl+Alt+S)")
-                        .size(15)
-                        .color(p.text_primary),
+                    self.txt_bold("Settings").size(22).color(p.text_primary),
                     horizontal_space(),
-                    button(icon(IconKind::Close, 14.0))
-                        .padding([5, 8])
+                    button(icon(IconKind::Close, 15.0))
+                        .padding([6, 8])
                         .style(icon_button_style(p))
                         .on_press(Message::ToggleSettingsModal),
                 ]
                 .align_y(Alignment::Center),
-                container(
+                scrollable(
                     column![
-                        u_text("Theme Preset").size(12).color(p.text_muted),
-                        theme_row,
+                        container(
+                            column![
+                                self.txt_med("Theme").size(12).color(p.text_muted),
+                                theme_row,
+                            ]
+                            .spacing(8),
+                        )
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(section_box_style),
+                        container(
+                            column![
+                                self.txt_med("Typography").size(12).color(p.text_muted),
+                                font_row,
+                            ]
+                            .spacing(8),
+                        )
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(section_box_style),
+                        container(
+                            column![
+                                row![
+                                    self.txt_med("Accent Color").size(12).color(p.text_muted),
+                                    horizontal_space(),
+                                    preview_swatch,
+                                    self.txt_med(hex_label).size(12).color(p.text_primary),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                                swatch_row,
+                                Element::from(picker),
+                                row![
+                                    self.txt(format!("R {}", r)).size(11).color(p.text_muted).width(Length::Fixed(42.0)),
+                                    slider(0..=255, r, Message::SetAccentR).width(Length::Fill),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                                row![
+                                    self.txt(format!("G {}", g)).size(11).color(p.text_muted).width(Length::Fixed(42.0)),
+                                    slider(0..=255, g, Message::SetAccentG).width(Length::Fill),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                                row![
+                                    self.txt(format!("B {}", b)).size(11).color(p.text_muted).width(Length::Fixed(42.0)),
+                                    slider(0..=255, b, Message::SetAccentB).width(Length::Fill),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                            ]
+                            .spacing(9),
+                        )
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(section_box_style),
+                        container(server_col)
+                            .padding(12)
+                            .width(Length::Fill)
+                            .style(section_box_style),
                     ]
-                    .spacing(8),
+                    .spacing(12)
                 )
-                .padding(10)
-                .width(Length::Fill)
-                .style(card_style(p)),
-                container(
-                    column![
-                        row![
-                            u_text("Accent Color").size(12).color(p.text_muted),
-                            horizontal_space(),
-                            preview_swatch,
-                            u_text(hex_label).size(12).color(p.text_primary),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                        Element::from(picker),
-                        swatch_row,
-                        row![
-                            u_text(format!("R {}", r)).size(10).color(p.text_muted).width(Length::Fixed(38.0)),
-                            slider(0..=255, r, Message::SetAccentR).width(Length::Fill),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                        row![
-                            u_text(format!("G {}", g)).size(10).color(p.text_muted).width(Length::Fixed(38.0)),
-                            slider(0..=255, g, Message::SetAccentG).width(Length::Fill),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                        row![
-                            u_text(format!("B {}", b)).size(10).color(p.text_muted).width(Length::Fixed(38.0)),
-                            slider(0..=255, b, Message::SetAccentB).width(Length::Fill),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    ]
-                    .spacing(8),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(card_style(p)),
+                .height(Length::Fixed(520.0)),
                 row![
-                    button(u_text("Reset Defaults").size(12))
-                        .padding([6, 12])
+                    button(self.txt_med("Reset").size(13).color(p.text_muted))
+                        .padding([8, 16])
                         .style(pill_button_style(p))
                         .on_press(Message::ResetAppearance),
                     horizontal_space(),
-                    button(u_text("Done").size(12))
-                        .padding([6, 18])
-                        .style(accent_button_style(p))
+                    button(self.txt_semi("Done").size(13).color(p.accent_text))
+                        .padding([8, 22])
+                        .style(move |_t, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                p.accent_hover
+                            } else {
+                                p.accent
+                            })),
+                            text_color: p.accent_text,
+                            border: Border {
+                                radius: 10.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
                         .on_press(Message::ToggleSettingsModal),
                 ]
                 .align_y(Alignment::Center),
             ]
-            .spacing(12),
+            .spacing(14),
         )
-        .width(Length::Fixed(430.0))
-        .padding(16)
-        .style(sidebar_style(p));
+        .width(Length::Fixed(480.0))
+        .padding(20)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(sheet_bg)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 18.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+                offset: Vector::new(0.0, 18.0),
+                blur_radius: 42.0,
+            },
+            ..Default::default()
+        });
 
         container(modal_card)
             .width(Length::Fill)
@@ -1241,9 +1239,194 @@ impl AetherApp {
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.68))),
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
                 ..Default::default()
             })
+            .into()
+    }
+
+    fn view_context_menu_overlay(
+        &self,
+        p: UiPalette,
+        menu: &crate::app::messages::ContextMenuState,
+    ) -> Element<'_, Message> {
+        let menu_w = 224.0;
+        let menu_item = |label: String, danger: bool, msg: Message| {
+            button(
+                self.txt_med(label)
+                    .size(13)
+                    .color(if danger {
+                        Color::from_rgb8(255, 105, 97)
+                    } else {
+                        p.text_primary
+                    }),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(move |_t, status| button::Style {
+                background: if matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(p.bg_selected))
+                } else {
+                    None
+                },
+                text_color: p.text_primary,
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .on_press(msg)
+        };
+
+        let mut items = Column::new().spacing(2);
+        match &menu.target {
+            ContextMenuTarget::Series(folder_path) => {
+                let canon = std::fs::canonicalize(folder_path)
+                    .unwrap_or_else(|_| folder_path.clone())
+                    .to_string_lossy()
+                    .to_string();
+                let is_fav = self.find_favorites.contains(&canon);
+                let is_pin = self.tracker.is_folder_pinned(folder_path);
+                items = items
+                    .push(menu_item(
+                        "Open Series".into(),
+                        false,
+                        Message::OpenTrackedSeries {
+                            folder_path: folder_path.clone(),
+                            resume_directly: false,
+                        },
+                    ))
+                    .push(menu_item(
+                        if is_fav {
+                            "Remove from Favorites".into()
+                        } else {
+                            "Add to Favorites".into()
+                        },
+                        false,
+                        Message::ContextToggleFavorite(folder_path.clone()),
+                    ))
+                    .push(menu_item(
+                        if is_pin {
+                            "Unpin from Sidebar".into()
+                        } else {
+                            "Pin to Sidebar".into()
+                        },
+                        false,
+                        Message::TogglePinFolder(folder_path.clone()),
+                    ))
+                    .push(menu_item(
+                        "Open in File Manager".into(),
+                        false,
+                        Message::ContextOpenInFileManager(folder_path.clone()),
+                    ))
+                    .push(menu_item(
+                        "Hide Series".into(),
+                        true,
+                        Message::ContextHidePaths(vec![folder_path.clone()]),
+                    ));
+            }
+            ContextMenuTarget::Chapter(idx) => {
+                if let Some(entry) = self.library_items.get(*idx) {
+                    let canon = std::fs::canonicalize(&entry.path)
+                        .unwrap_or_else(|_| entry.path.clone())
+                        .to_string_lossy()
+                        .to_string();
+                    let is_fav = self.find_favorites.contains(&canon);
+                    items = items
+                        .push(menu_item(
+                            "Open Chapter".into(),
+                            false,
+                            Message::OpenLibraryItem(*idx),
+                        ))
+                        .push(menu_item(
+                            if entry.completed {
+                                "Mark as Unread".into()
+                            } else {
+                                "Mark as Read".into()
+                            },
+                            false,
+                            Message::ContextMarkChapterRead {
+                                entry_index: *idx,
+                                completed: !entry.completed,
+                            },
+                        ))
+                        .push(menu_item(
+                            if is_fav {
+                                "Remove from Favorites".into()
+                            } else {
+                                "Add to Favorites".into()
+                            },
+                            false,
+                            Message::ContextToggleFavorite(entry.path.clone()),
+                        ))
+                        .push(menu_item(
+                            "Open in File Manager".into(),
+                            false,
+                            Message::ContextOpenInFileManager(entry.path.clone()),
+                        ))
+                        .push(menu_item(
+                            "Hide Chapter".into(),
+                            false,
+                            Message::ContextHidePaths(vec![entry.path.clone()]),
+                        ))
+                        .push(menu_item(
+                            "Delete Chapter".into(),
+                            true,
+                            Message::ContextDeleteChapters(vec![entry.path.clone()]),
+                        ));
+                } else {
+                    items = items.push(menu_item("Close".into(), false, Message::CloseContextMenu));
+                }
+            }
+        }
+
+        let card = container(items)
+            .width(Length::Fixed(menu_w))
+            .padding(6)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if p.is_light {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.96)
+                } else {
+                    Color::from_rgba8(28, 28, 30, 0.96)
+                })),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+                    offset: Vector::new(0.0, 10.0),
+                    blur_radius: 28.0,
+                },
+                ..Default::default()
+            });
+
+        let px = menu.pos.0.clamp(8.0, (self.window_width - menu_w - 12.0).max(8.0));
+        let py = menu.pos.1.clamp(8.0, (self.window_height - 260.0).max(8.0));
+
+        let dismiss = iced::widget::mouse_area(
+            container(row![])
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Message::CloseContextMenu)
+        .on_right_press(Message::CloseContextMenu);
+
+        let positioned = column![
+            vertical_space().height(Length::Fixed(py)),
+            row![horizontal_space().width(Length::Fixed(px)), card, horizontal_space()],
+            vertical_space(),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        Stack::new()
+            .push(dismiss)
+            .push(positioned)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into()
     }
 

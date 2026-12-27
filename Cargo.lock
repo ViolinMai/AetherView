@@ -150,11 +150,16 @@ dependencies = [
  "futures",
  "iced",
  "iced_winit",
+ "image 0.25.10",
  "lru 0.13.0",
+ "parking_lot 0.12.5",
+ "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]

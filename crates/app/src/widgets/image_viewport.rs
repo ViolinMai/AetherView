@@ -485,9 +485,6 @@ impl<'a> InteractiveViewport<'a> {
             Key::Character("d") | Key::Character("D") if !modifiers.command() => {
                 Some(Message::CycleDocLayoutMode)
             }
-            Key::Character("r") | Key::Character("R") if !modifiers.command() => {
-                Some(Message::ToggleReadingDirection)
-            }
             Key::Named(Named::Tab) | Key::Character("b") | Key::Character("B") => {
                 Some(Message::ToggleSidebar)
             }

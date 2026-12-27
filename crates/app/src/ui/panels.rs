@@ -55,17 +55,25 @@ impl AetherApp {
         };
 
         Some(
-            container(panel_content)
-                .width(Length::Fixed(RIGHT_PANEL_WIDTH))
-                .height(Length::Fill)
-                .style(sidebar_style(p))
-                .padding(Padding {
-                    top: HEADER_HEIGHT + 10.0,
-                    right: 10.0,
-                    bottom: 10.0,
-                    left: 10.0,
-                })
-                .into(),
+            row![
+                container(horizontal_space())
+                    .width(Length::Fixed(1.0))
+                    .height(Length::Fill)
+                    .style(crate::theme::hairline_style(p)),
+                container(panel_content)
+                    .width(Length::Fixed(RIGHT_PANEL_WIDTH - 1.0))
+                    .height(Length::Fill)
+                    .style(sidebar_style(p))
+                    .padding(Padding {
+                        top: HEADER_HEIGHT + 10.0,
+                        right: 10.0,
+                        bottom: 10.0,
+                        left: 10.0,
+                    }),
+            ]
+            .width(Length::Fixed(RIGHT_PANEL_WIDTH))
+            .height(Length::Fill)
+            .into(),
         )
     }
 
