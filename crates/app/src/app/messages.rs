@@ -33,12 +33,31 @@ impl LibraryItemKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryFilterMode {
+    All,
+    Unread,
+    Read,
+}
+
+#[derive(Debug, Clone)]
+pub struct LastReadingSession {
+    pub chapter_index: Option<usize>,
+    pub path: PathBuf,
+    pub title: String,
+    pub page_index: usize,
+    pub total_pages: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct LibraryEntry {
     pub path: PathBuf,
+    pub chapter_key: String,
     pub title: String,
     pub kind: LibraryItemKind,
     pub saved_page: Option<usize>,
+    pub total_pages: Option<usize>,
+    pub completed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,8 +109,19 @@ pub enum Message {
 
     // Folder Library & Chapter Navigation (CBZ / PDF / Image Folders)
     ReturnToLibrary,
+    ResumeReading,
+    ToggleTrackCurrentFolder,
+    ToggleChapterRead(usize),
+    SetLibraryFilterMode(LibraryFilterMode),
     OpenLibraryItem(usize),
     LibraryFilterChanged(String),
+    LibraryScrollWheel(f64),
+    LibraryScrollToY(f64),
+    LibraryViewportBounds(f32, f32),
+    LibraryVisibleRange {
+        start: usize,
+        end: usize,
+    },
     LibraryCoverReady {
         path: PathBuf,
         width: u32,
@@ -101,6 +131,12 @@ pub enum Message {
     LibraryCoverFailed(PathBuf),
     NextChapter,
     PrevChapter,
+
+    // Interactive Bottom-Left Smart Page Jump
+    StartPageJumpEdit,
+    PageJumpInputChanged(String),
+    PageJumpSubmit,
+    CancelPageJumpEdit,
 
     // Window & Native Wayland Drag & Drop
     WindowResized(f32, f32),

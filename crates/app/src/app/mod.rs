@@ -9,7 +9,8 @@ use crate::theme::{
 };
 use aether_archive::CbzDocument;
 use aether_core::{
-    AppConfig, AppMode, DecodedFrame, ReadingDirection, SharedScheduler, TaskScheduler, ZoomMode,
+    AppConfig, AppMode, DecodedFrame, LibraryTracker, ReadingDirection, SharedScheduler,
+    TaskScheduler, ZoomMode,
 };
 use aether_editing::{AspectRatioPreset, ExportFormatChoice, NonDestructivePipeline, ResampleFilter};
 use aether_gpu::{CachedGpuSurface, GpuResourceManager, SharedGpuManager};
@@ -21,7 +22,10 @@ use iced::futures::SinkExt;
 use iced::widget::image::Handle as ImageHandle;
 use iced::{Subscription, Task, Theme};
 use lru::LruCache;
-use messages::{ActiveContentType, DocumentLayoutMode, EditorTab, LibraryEntry, Message, SidebarTab};
+use messages::{
+    ActiveContentType, DocumentLayoutMode, EditorTab, LastReadingSession, LibraryEntry,
+    LibraryFilterMode, Message, SidebarTab,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::num::NonZeroUsize;
@@ -46,9 +50,11 @@ pub struct AetherApp {
     pub is_dragging_files: bool,
     pub hovered_drop_files: Vec<PathBuf>,
 
-    // Auto-Hide Chrome & Cursor Idle State
-    pub hud_anim: f32,
-    pub hud_target: f32,
+    // Auto-Hide Chrome & Cursor Idle State (Top bar: hover-only; Bottom HUD: mouse-move + 1s idle)
+    pub top_bar_anim: f32,
+    pub top_bar_target: f32,
+    pub bottom_hud_anim: f32,
+    pub bottom_hud_target: f32,
     pub last_mouse_activity: Instant,
     pub last_cursor_pos: (f32, f32),
     pub cursor_hidden: bool,
@@ -58,19 +64,35 @@ pub struct AetherApp {
     pub key_scroll_shift: bool,
     pub doc_wheel_target_y: Option<f64>,
 
+    // Interactive Bottom-Left Smart Page Jump State
+    pub page_jump_editing: bool,
+    pub page_jump_input: String,
+    pub page_jump_input_id: iced::widget::text_input::Id,
+
+    // Persistent Manga/Folder Reading Tracker
+    pub tracker: LibraryTracker,
+    pub last_tracker_save: Instant,
+    pub last_reading_session: Option<LastReadingSession>,
+
     // Core Subsystems
     pub scheduler: SharedScheduler,
     pub gpu_manager: SharedGpuManager,
     pub image_engine: Arc<ImageEngine>,
     pub ocr_engine: Arc<OcrEngine>,
 
-    // Unified Folder Library (CBZ / PDF / Image Folders)
+    // Unified Folder Library (CBZ / PDF / Image Folders — GPU-Virtualized Grid)
     pub library_root: Option<PathBuf>,
     pub library_items: Vec<LibraryEntry>,
     pub current_library_index: Option<usize>,
-    pub library_covers: HashMap<PathBuf, (u32, u32, ImageHandle)>,
+    pub library_covers: LruCache<PathBuf, (u32, u32, ImageHandle)>,
     pub library_inflight_covers: HashSet<PathBuf>,
+    pub library_cover_semaphore: Arc<Semaphore>,
     pub library_filter: String,
+    pub library_filter_mode: LibraryFilterMode,
+    pub library_scroll_y: f64,
+    pub library_wheel_target_y: Option<f64>,
+    pub library_vp_size: (f32, f32),
+    pub library_pending_autoscroll: Option<usize>,
 
     // Active Directory / File List & Virtualized Thumbnails
     pub directory_files: Vec<PathBuf>,
@@ -183,6 +205,8 @@ impl AetherApp {
         ));
 
         let thumb_cap = NonZeroUsize::new(128).expect("non-zero thumb cache");
+        let cover_cap = NonZeroUsize::new(256).expect("non-zero cover cache");
+        let tracker = LibraryTracker::load();
 
         let mut app = Self {
             palette,
@@ -198,8 +222,10 @@ impl AetherApp {
             fullscreen_hud_visible: false,
             is_dragging_files: false,
             hovered_drop_files: Vec::new(),
-            hud_anim: 1.0,
-            hud_target: 1.0,
+            top_bar_anim: 0.0,
+            top_bar_target: 0.0,
+            bottom_hud_anim: 1.0,
+            bottom_hud_target: 1.0,
             last_mouse_activity: Instant::now(),
             last_cursor_pos: (0.0, 0.0),
             cursor_hidden: false,
@@ -208,6 +234,12 @@ impl AetherApp {
             key_scroll_up_held: false,
             key_scroll_shift: false,
             doc_wheel_target_y: None,
+            page_jump_editing: false,
+            page_jump_input: String::new(),
+            page_jump_input_id: iced::widget::text_input::Id::new("aether_page_jump_input"),
+            tracker,
+            last_tracker_save: Instant::now(),
+            last_reading_session: None,
             scheduler,
             gpu_manager,
             image_engine,
@@ -215,9 +247,15 @@ impl AetherApp {
             library_root: None,
             library_items: Vec::new(),
             current_library_index: None,
-            library_covers: HashMap::new(),
+            library_covers: LruCache::new(cover_cap),
             library_inflight_covers: HashSet::new(),
+            library_cover_semaphore: Arc::new(Semaphore::new(4)),
             library_filter: String::new(),
+            library_filter_mode: LibraryFilterMode::All,
+            library_scroll_y: 0.0,
+            library_wheel_target_y: None,
+            library_vp_size: (config.window_width as f32, (config.window_height as f32 - HEADER_HEIGHT - 124.0).max(200.0)),
+            library_pending_autoscroll: None,
             directory_files: Vec::new(),
             current_index: 0,
             image_thumbs: HashMap::new(),
@@ -332,21 +370,40 @@ impl AetherApp {
         }
     }
 
-    pub fn wake_hud_and_cursor(&mut self) {
+    /// Wakes ONLY the bottom HUD pills and OS cursor on mouse movement.
+    /// Top bar is strictly hover-only (controlled by `update_top_bar_hover`).
+    pub fn wake_bottom_hud_and_cursor(&mut self) {
         self.last_mouse_activity = Instant::now();
-        self.hud_target = 1.0;
+        self.bottom_hud_target = 1.0;
         self.set_cursor_hidden_state(false);
     }
 
+    pub fn update_top_bar_hover(&mut self, y: f32) {
+        if !self.is_auto_hide_mode() {
+            self.top_bar_target = 1.0;
+            return;
+        }
+        if self.top_bar_target > 0.5 {
+            if y > HEADER_HEIGHT + 12.0 {
+                self.top_bar_target = 0.0;
+            }
+        } else if y <= HEADER_HEIGHT {
+            self.top_bar_target = 1.0;
+        }
+    }
+
     pub fn hide_hud_and_cursor_for_reading(&mut self) {
-        if self.is_auto_hide_mode() {
-            self.hud_target = 0.0;
+        if self.is_auto_hide_mode() && !self.page_jump_editing {
+            self.bottom_hud_target = 0.0;
+            if self.last_cursor_pos.1 > HEADER_HEIGHT + 12.0 {
+                self.top_bar_target = 0.0;
+            }
             self.set_cursor_hidden_state(true);
         }
     }
 
     pub fn is_cursor_over_chrome(&self, x: f32, y: f32) -> bool {
-        if y <= HEADER_HEIGHT + 8.0 {
+        if self.top_bar_target > 0.5 && y <= HEADER_HEIGHT + 12.0 {
             return true;
         }
         if y >= (self.window_height - 58.0).max(HEADER_HEIGHT) {
@@ -550,7 +607,9 @@ impl AetherApp {
 
         let wayland_dnd = Subscription::run(wayland_dnd_stream);
 
-        let needs_tick = (self.hud_anim - self.hud_target).abs() > 0.002
+        let needs_tick = (self.top_bar_anim - self.top_bar_target).abs() > 0.002
+            || (self.bottom_hud_anim - self.bottom_hud_target).abs() > 0.002
+            || self.library_wheel_target_y.is_some()
             || self.key_scroll_down_held
             || self.key_scroll_up_held
             || self.doc_scroll_velocity.abs() > 1.0
@@ -566,7 +625,9 @@ impl AetherApp {
             Subscription::none()
         };
 
-        let idle_timer = if self.is_auto_hide_mode() && (!self.cursor_hidden || self.hud_target > 0.5)
+        let idle_timer = if self.is_auto_hide_mode()
+            && !self.page_jump_editing
+            && (!self.cursor_hidden || self.bottom_hud_target > 0.5)
         {
             iced::time::every(Duration::from_millis(150)).map(|_| Message::CheckIdleTimeout)
         } else {

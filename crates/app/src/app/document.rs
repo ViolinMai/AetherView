@@ -10,6 +10,46 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+/// Smart page jump parser supporting:
+/// - Arabic-Indic (`٠-٩`) and Persian (`۰-۹`) numerals
+/// - Keywords: `first`/`start`/`top`/`بداية`/`الأول`, `last`/`end`/`bottom`/`نهاية`/`الأخير`
+/// - Percentages: `50%`, `0%`, `100%`
+/// - Relative offsets: `+10`, `-5`
+/// - Direct 1-indexed page numbers (clamped to `1..=total`)
+pub fn parse_smart_page_jump(raw: &str, current_0: usize, total: usize) -> Option<usize> {
+    if total == 0 {
+        return None;
+    }
+    let normalized: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
+            '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
+            other => other,
+        })
+        .collect();
+    if normalized.is_empty() {
+        return None;
+    }
+    let lower = normalized.to_lowercase();
+    match lower.as_str() {
+        "first" | "start" | "top" | "بداية" | "الأول" | "الاول" => return Some(0),
+        "last" | "end" | "bottom" | "نهاية" | "الأخير" | "الاخير" => return Some(total - 1),
+        _ => {}
+    }
+    if let Some(pct_str) = lower.strip_suffix('%') {
+        let pct = pct_str.trim().parse::<f32>().ok()?.clamp(0.0, 100.0);
+        return Some(((pct / 100.0) * (total - 1) as f32).round() as usize);
+    }
+    if lower.starts_with('+') || lower.starts_with('-') {
+        let delta = lower.parse::<isize>().ok()?;
+        return Some((current_0 as isize + delta).clamp(0, (total - 1) as isize) as usize);
+    }
+    let n = lower.parse::<usize>().ok()?;
+    Some(n.clamp(1, total) - 1)
+}
+
 /// Quantizes requested display DPI into discrete buckets so tiny zoom fluctuations reuse cached
 /// GPU textures without thrashing MuPDF.
 pub fn quantize_dpi(target_dpi: f32) -> u32 {
@@ -142,6 +182,7 @@ impl AetherApp {
             self.config.save_bookmark(&p, target);
             let _ = self.config.save();
         }
+        self.record_current_reading_progress(false, true);
 
         self.schedule_visible_doc_pages()
     }
@@ -246,18 +287,45 @@ impl AetherApp {
             .unwrap_or(1.0 / 60.0);
         self.last_ui_tick = Some(now);
 
-        // Smooth top header & bottom HUD slide animation.
-        let hud_diff = self.hud_target - self.hud_anim;
-        if hud_diff.abs() > 0.002 {
-            let alpha = (1.0 - (-15.0 * dt as f32).exp()).clamp(0.0, 1.0);
-            self.hud_anim += hud_diff * alpha;
-            if (self.hud_target - self.hud_anim).abs() <= 0.002 {
-                self.hud_anim = self.hud_target;
+        // Smooth top bar (hover-only) & bottom HUD (mouse-move + idle) slide animations.
+        let top_diff = self.top_bar_target - self.top_bar_anim;
+        if top_diff.abs() > 0.002 {
+            let alpha = (1.0 - (-16.0 * dt as f32).exp()).clamp(0.0, 1.0);
+            self.top_bar_anim += top_diff * alpha;
+            if (self.top_bar_target - self.top_bar_anim).abs() <= 0.002 {
+                self.top_bar_anim = self.top_bar_target;
+            }
+        }
+
+        let bot_diff = self.bottom_hud_target - self.bottom_hud_anim;
+        if bot_diff.abs() > 0.002 {
+            let alpha = (1.0 - (-16.0 * dt as f32).exp()).clamp(0.0, 1.0);
+            self.bottom_hud_anim += bot_diff * alpha;
+            if (self.bottom_hud_target - self.bottom_hud_anim).abs() <= 0.002 {
+                self.bottom_hud_anim = self.bottom_hud_target;
             }
         }
 
         let (vp_w, vp_h) = self.effective_viewport_size();
         let mut need_schedule = false;
+        let prev_doc_page = self.current_doc_page_index();
+        let mut lib_need_covers = false;
+
+        if self.content_type == ActiveContentType::Library {
+            if let Some(target_y) = self.library_wheel_target_y {
+                let filtered_len = self.filtered_library_indices().len();
+                let max_s = self.library_grid_metrics(filtered_len).max_scroll();
+                let diff = target_y - self.library_scroll_y;
+                if diff.abs() <= 0.4 {
+                    self.library_scroll_y = target_y.clamp(0.0, max_s);
+                    self.library_wheel_target_y = None;
+                } else {
+                    let alpha = (1.0 - (-18.0 * dt).exp()).clamp(0.0, 1.0);
+                    self.library_scroll_y = (self.library_scroll_y + diff * alpha).clamp(0.0, max_s);
+                }
+                lib_need_covers = true;
+            }
+        }
 
         if matches!(self.content_type, ActiveContentType::Pdf | ActiveContentType::Cbz)
             && self.doc_layout_mode == DocumentLayoutMode::ContinuousVertical
@@ -321,7 +389,9 @@ impl AetherApp {
         }
 
         // Clear last_ui_tick once everything settles so the next interaction starts with a crisp dt.
-        let still_animating = (self.hud_anim - self.hud_target).abs() > 0.002
+        let still_animating = (self.top_bar_anim - self.top_bar_target).abs() > 0.002
+            || (self.bottom_hud_anim - self.bottom_hud_target).abs() > 0.002
+            || self.library_wheel_target_y.is_some()
             || self.key_scroll_down_held
             || self.key_scroll_up_held
             || self.doc_scroll_velocity.abs() > 1.0
@@ -330,7 +400,15 @@ impl AetherApp {
             self.last_ui_tick = None;
         }
 
-        if need_schedule {
+        if matches!(self.content_type, ActiveContentType::Pdf | ActiveContentType::Cbz)
+            && self.current_doc_page_index() != prev_doc_page
+        {
+            self.record_current_reading_progress(false, false);
+        }
+
+        if lib_need_covers {
+            self.schedule_library_covers_for_visible()
+        } else if need_schedule {
             self.schedule_visible_doc_pages()
         } else {
             Task::none()
@@ -734,5 +812,25 @@ impl AetherApp {
             }
         }
         self.doc_thumb_view_map.insert(page_index, handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_page_jump_parses_numbers_arabic_percent_relative_and_keywords() {
+        assert_eq!(parse_smart_page_jump("42", 0, 100), Some(41));
+        assert_eq!(parse_smart_page_jump("٤٢", 0, 100), Some(41));
+        assert_eq!(parse_smart_page_jump("50%", 0, 101), Some(50));
+        assert_eq!(parse_smart_page_jump("+10", 15, 100), Some(25));
+        assert_eq!(parse_smart_page_jump("-20", 5, 100), Some(0));
+        assert_eq!(parse_smart_page_jump("first", 50, 100), Some(0));
+        assert_eq!(parse_smart_page_jump("بداية", 50, 100), Some(0));
+        assert_eq!(parse_smart_page_jump("last", 10, 100), Some(99));
+        assert_eq!(parse_smart_page_jump("نهاية", 10, 100), Some(99));
+        assert_eq!(parse_smart_page_jump("999", 0, 100), Some(99));
+        assert_eq!(parse_smart_page_jump("", 0, 100), None);
     }
 }

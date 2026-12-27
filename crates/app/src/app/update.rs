@@ -43,10 +43,76 @@ impl AetherApp {
 
             // Unified Folder Library & Chapter Navigation
             Message::ReturnToLibrary => self.return_to_library(),
+            Message::ResumeReading => self.resume_reading(),
+            Message::ToggleTrackCurrentFolder => {
+                if let Some(root) = self.library_root.clone() {
+                    let tracked = self.tracker.toggle_track_folder(&root);
+                    if tracked {
+                        self.record_current_reading_progress(false, true);
+                        self.status_message = "Series tracking enabled ★".into();
+                    } else {
+                        self.library_filter_mode = super::messages::LibraryFilterMode::All;
+                        let _ = self.tracker.save();
+                        self.status_message = "Series tracking paused".into();
+                    }
+                    self.refresh_library_progress();
+                }
+                Task::none()
+            }
+            Message::ToggleChapterRead(idx) => {
+                if let (Some(root), Some(entry)) = (
+                    self.library_root.clone(),
+                    self.library_items.get(idx).cloned(),
+                ) {
+                    let completed = self.tracker.toggle_chapter_completed(&root, &entry.path);
+                    let _ = self.tracker.save();
+                    if let Some(item) = self.library_items.get_mut(idx) {
+                        item.completed = completed;
+                    }
+                }
+                Task::none()
+            }
+            Message::SetLibraryFilterMode(mode) => {
+                self.library_filter_mode = mode;
+                self.library_scroll_y = 0.0;
+                self.library_wheel_target_y = None;
+                self.schedule_library_covers_for_visible()
+            }
             Message::OpenLibraryItem(idx) => self.open_library_index(idx),
             Message::LibraryFilterChanged(q) => {
                 self.library_filter = q;
+                self.library_scroll_y = 0.0;
+                self.library_wheel_target_y = None;
+                self.schedule_library_covers_for_visible()
+            }
+            Message::LibraryScrollWheel(delta_px) => {
+                let filtered_len = self.filtered_library_indices().len();
+                let max_s = self.library_grid_metrics(filtered_len).max_scroll();
+                let base_y = self.library_wheel_target_y.unwrap_or(self.library_scroll_y);
+                self.library_wheel_target_y = Some((base_y + delta_px * 1.15).clamp(0.0, max_s));
+                self.last_ui_tick = Some(std::time::Instant::now());
                 Task::none()
+            }
+            Message::LibraryScrollToY(y) => {
+                let filtered_len = self.filtered_library_indices().len();
+                let max_s = self.library_grid_metrics(filtered_len).max_scroll();
+                self.library_wheel_target_y = None;
+                self.library_scroll_y = y.clamp(0.0, max_s);
+                self.schedule_library_covers_for_visible()
+            }
+            Message::LibraryViewportBounds(w, h) => {
+                self.library_vp_size = (w.max(200.0), h.max(120.0));
+                if let Some(target_idx) = self.library_pending_autoscroll.take() {
+                    self.library_scroll_y = self.compute_library_autoscroll_y(target_idx);
+                } else {
+                    let filtered_len = self.filtered_library_indices().len();
+                    let max_s = self.library_grid_metrics(filtered_len).max_scroll();
+                    self.library_scroll_y = self.library_scroll_y.clamp(0.0, max_s);
+                }
+                self.schedule_library_covers_for_visible()
+            }
+            Message::LibraryVisibleRange { start: _, end: _ } => {
+                self.schedule_library_covers_for_visible()
             }
             Message::LibraryCoverReady {
                 path,
@@ -56,7 +122,7 @@ impl AetherApp {
             } => {
                 self.library_inflight_covers.remove(&path);
                 let handle = iced::widget::image::Handle::from_rgba(width, height, rgba);
-                self.library_covers.insert(path, (width, height, handle));
+                self.library_covers.put(path, (width, height, handle));
                 Task::none()
             }
             Message::LibraryCoverFailed(path) => {
@@ -66,6 +132,8 @@ impl AetherApp {
             Message::NextChapter => {
                 if let Some(cur) = self.current_library_index {
                     if cur + 1 < self.library_items.len() {
+                        // Mark finished chapter as READ when advancing to the next chapter.
+                        self.record_current_reading_progress(true, true);
                         return self.open_library_index(cur + 1);
                     }
                 }
@@ -77,6 +145,59 @@ impl AetherApp {
                         return self.open_library_index(cur - 1);
                     }
                 }
+                Task::none()
+            }
+
+            // Interactive Bottom-Left Smart Page Jump
+            Message::StartPageJumpEdit => {
+                let total = match self.content_type {
+                    ActiveContentType::Pdf | ActiveContentType::Cbz => self.current_doc_page_count(),
+                    ActiveContentType::Image => self.directory_files.len(),
+                    _ => 0,
+                };
+                if total == 0 {
+                    return Task::none();
+                }
+                let cur = match self.content_type {
+                    ActiveContentType::Pdf | ActiveContentType::Cbz => {
+                        self.current_doc_page_index() + 1
+                    }
+                    ActiveContentType::Image => self.current_index + 1,
+                    _ => 1,
+                };
+                self.page_jump_editing = true;
+                self.page_jump_input = cur.to_string();
+                self.bottom_hud_target = 1.0;
+                self.set_cursor_hidden_state(false);
+                let id = self.page_jump_input_id.clone();
+                Task::batch(vec![
+                    iced::widget::text_input::focus(id.clone()),
+                    iced::widget::text_input::select_all(id),
+                ])
+            }
+            Message::PageJumpInputChanged(val) => {
+                self.page_jump_input = val;
+                Task::none()
+            }
+            Message::PageJumpSubmit => {
+                self.page_jump_editing = false;
+                let (cur, total) = match self.content_type {
+                    ActiveContentType::Pdf | ActiveContentType::Cbz => (
+                        self.current_doc_page_index(),
+                        self.current_doc_page_count(),
+                    ),
+                    ActiveContentType::Image => (self.current_index, self.directory_files.len()),
+                    _ => (0, 0),
+                };
+                if let Some(target) =
+                    super::document::parse_smart_page_jump(&self.page_jump_input, cur, total)
+                {
+                    return self.select_index(target);
+                }
+                Task::none()
+            }
+            Message::CancelPageJumpEdit => {
+                self.page_jump_editing = false;
                 Task::none()
             }
 
@@ -92,6 +213,9 @@ impl AetherApp {
             Message::WindowUnfocused => {
                 self.key_scroll_down_held = false;
                 self.key_scroll_up_held = false;
+                if self.is_auto_hide_mode() {
+                    self.top_bar_target = 0.0;
+                }
                 self.set_cursor_hidden_state(false);
                 Task::none()
             }
@@ -99,8 +223,9 @@ impl AetherApp {
                 let moved = (x - self.last_cursor_pos.0).abs() > 1.2
                     || (y - self.last_cursor_pos.1).abs() > 1.2;
                 self.last_cursor_pos = (x, y);
+                self.update_top_bar_hover(y);
                 if moved {
-                    self.wake_hud_and_cursor();
+                    self.wake_bottom_hud_and_cursor();
                 }
                 Task::none()
             }
@@ -132,11 +257,12 @@ impl AetherApp {
             }
             Message::CheckIdleTimeout => {
                 if self.is_auto_hide_mode()
+                    && !self.page_jump_editing
                     && self.last_mouse_activity.elapsed().as_secs_f32() >= 1.0
                 {
                     let (cx, cy) = self.last_cursor_pos;
                     if !self.is_cursor_over_chrome(cx, cy) {
-                        self.hud_target = 0.0;
+                        self.bottom_hud_target = 0.0;
                         self.set_cursor_hidden_state(true);
                     }
                 }
@@ -148,7 +274,8 @@ impl AetherApp {
             Message::ToggleSettingsModal => {
                 self.show_settings_modal = !self.show_settings_modal;
                 if self.show_settings_modal {
-                    self.wake_hud_and_cursor();
+                    self.top_bar_target = 1.0;
+                    self.wake_bottom_hud_and_cursor();
                 }
                 Task::none()
             }
@@ -386,7 +513,7 @@ impl AetherApp {
                 if self.is_fullscreen {
                     self.hide_hud_and_cursor_for_reading();
                 } else {
-                    self.wake_hud_and_cursor();
+                    self.wake_bottom_hud_and_cursor();
                 }
                 let mode = if self.is_fullscreen {
                     iced::window::Mode::Fullscreen
@@ -396,6 +523,10 @@ impl AetherApp {
                 iced::window::get_latest().and_then(move |id| iced::window::change_mode(id, mode))
             }
             Message::HandleEscape => {
+                if self.page_jump_editing {
+                    self.page_jump_editing = false;
+                    return Task::none();
+                }
                 if self.show_settings_modal {
                     self.show_settings_modal = false;
                     return Task::none();
@@ -413,6 +544,11 @@ impl AetherApp {
                     return iced::window::get_latest().and_then(|id| {
                         iced::window::change_mode(id, iced::window::Mode::Windowed)
                     });
+                }
+                if self.content_type == ActiveContentType::Library
+                    && self.last_reading_session.is_some()
+                {
+                    return self.resume_reading();
                 }
                 if self.mode == AppMode::ImageEditor || self.mode == AppMode::OcrInspector {
                     self.mode = match self.content_type {
@@ -1249,7 +1385,7 @@ impl AetherApp {
 
     pub fn open_directory(&mut self, dir: &Path) -> Task<Message> {
         // Prefer unified Manga/CBZ/PDF/Folder Library Grid when chapters/documents exist!
-        let lib_entries = super::library::scan_library_entries(dir, &self.config);
+        let lib_entries = super::library::scan_library_entries(dir, &self.config, &self.tracker);
         if !lib_entries.is_empty() {
             return self.open_library_folder(dir);
         }
@@ -1278,7 +1414,18 @@ impl AetherApp {
                     self.directory_files.clear();
                     self.ocr_result = None;
                     self.selected_ocr_words.clear();
-                    let saved_page = self.config.get_bookmark(&path).unwrap_or(0);
+                    let saved_page = self
+                        .library_root
+                        .as_ref()
+                        .and_then(|r| {
+                            if self.tracker.is_folder_tracked(r) {
+                                self.tracker.chapter_progress(r, &path).map(|c| c.page)
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| self.config.get_bookmark(&path))
+                        .unwrap_or(0);
                     let start_page = saved_page.min(doc.page_count().saturating_sub(1));
                     self.doc_outline = doc.outline.clone();
                     self.doc_page_gap = 12.0;
@@ -1290,6 +1437,8 @@ impl AetherApp {
                     self.sidebar_tab = SidebarTab::Pages;
                     self.active_surface = None;
                     self.base_surface = None;
+                    self.top_bar_target = 0.0;
+                    self.top_bar_anim = 0.0;
                     return self.jump_doc_to_page(start_page);
                 }
                 Err(e) => {
@@ -1304,7 +1453,18 @@ impl AetherApp {
                     self.directory_files.clear();
                     self.ocr_result = None;
                     self.selected_ocr_words.clear();
-                    let saved_page = self.config.get_bookmark(&path).unwrap_or(0);
+                    let saved_page = self
+                        .library_root
+                        .as_ref()
+                        .and_then(|r| {
+                            if self.tracker.is_folder_tracked(r) {
+                                self.tracker.chapter_progress(r, &path).map(|c| c.page)
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| self.config.get_bookmark(&path))
+                        .unwrap_or(0);
                     let start_page = saved_page.min(doc.page_count().saturating_sub(1));
                     self.doc_page_gap = 0.0;
                     self.doc_layout_mode = DocumentLayoutMode::ContinuousVertical;
@@ -1315,6 +1475,8 @@ impl AetherApp {
                     self.sidebar_tab = SidebarTab::Pages;
                     self.active_surface = None;
                     self.base_surface = None;
+                    self.top_bar_target = 0.0;
+                    self.top_bar_anim = 0.0;
                     return self.jump_doc_to_page(start_page);
                 }
                 Err(e) => {
@@ -1427,6 +1589,7 @@ impl AetherApp {
                 let len = self.directory_files.len() as isize;
                 let next = (self.current_index as isize + delta).rem_euclid(len) as usize;
                 self.current_index = next;
+                self.record_current_reading_progress(false, true);
                 let path = self.directory_files[next].clone();
                 self.load_path_command(path)
             }
@@ -1440,6 +1603,7 @@ impl AetherApp {
             ActiveContentType::Image => {
                 if idx < self.directory_files.len() {
                     self.current_index = idx;
+                    self.record_current_reading_progress(false, true);
                     let path = self.directory_files[idx].clone();
                     return self.load_path_command(path);
                 }

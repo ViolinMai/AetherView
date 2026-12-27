@@ -1,5 +1,5 @@
 use aether_core::{natural_cmp, AetherError, AetherResult, DecodedFrame};
-use aether_image::{FormatRegistry, ImageEngine};
+use aether_image::{FormatRegistry, ImageCacheSystem, ImageEngine};
 use bytes::Bytes;
 use image::DynamicImage;
 use lru::LruCache;
@@ -265,5 +265,88 @@ impl CbzDocument {
         let res = (tw, th, Bytes::from(thumb.into_raw()));
         self.thumb_cache.lock().put(page_number, res.clone());
         Ok(res)
+    }
+
+    /// Fast, disk-cached cover thumbnail decoder for library grids.
+    /// Checks the disk thumbnail cache first, and on a miss reads ONLY the naturally-first
+    /// supported image entry inside the CBZ without probing or keeping an archive pool open.
+    pub fn decode_cover_thumbnail(
+        path: &Path,
+        max_width_px: u32,
+        engine: &ImageEngine,
+    ) -> AetherResult<(u32, u32, Bytes)> {
+        let target = max_width_px.clamp(64, 480);
+        let cache_key = ImageCacheSystem::compute_file_key(path);
+        if let Some(hit) = engine.cache.get_or_load_disk_thumbnail(&cache_key, target) {
+            return Ok(hit);
+        }
+
+        let file = File::open(path).map_err(|source| AetherError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let reader = BufReader::with_capacity(64 * 1024, file);
+        let mut archive = ZipArchive::new(reader)
+            .map_err(|e| AetherError::ArchiveError(format!("Invalid CBZ/ZIP archive: {}", e)))?;
+
+        let mut best: Option<(usize, String, u64)> = None;
+        for idx in 0..archive.len() {
+            let entry = archive
+                .by_index(idx)
+                .map_err(|e| AetherError::ArchiveError(e.to_string()))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let Some(enclosed_path) = entry.enclosed_name() else {
+                continue;
+            };
+            if !FormatRegistry::is_supported_image_extension(&enclosed_path) {
+                continue;
+            }
+            let uncompressed = entry.size();
+            let compressed = entry.compressed_size().max(1);
+            if uncompressed > MAX_ENTRY_UNCOMPRESSED_BYTES
+                || uncompressed / compressed > MAX_COMPRESSION_RATIO
+            {
+                continue;
+            }
+            let name = enclosed_path.to_string_lossy().to_string();
+            let replace = match &best {
+                None => true,
+                Some((_, best_name, _)) => natural_cmp(&name, best_name) == std::cmp::Ordering::Less,
+            };
+            if replace {
+                best = Some((idx, name, uncompressed));
+            }
+        }
+
+        let Some((best_idx, best_name, best_size)) = best else {
+            return Err(AetherError::ArchiveError(
+                "CBZ archive contains no supported comic page images".into(),
+            ));
+        };
+
+        let zip_file = archive
+            .by_index(best_idx)
+            .map_err(|e| AetherError::ArchiveError(e.to_string()))?;
+        let mut buf = Vec::with_capacity((best_size as usize).min(MAX_ENTRY_UNCOMPRESSED_BYTES as usize));
+        zip_file
+            .take(MAX_ENTRY_UNCOMPRESSED_BYTES)
+            .read_to_end(&mut buf)
+            .map_err(|e| AetherError::ArchiveError(e.to_string()))?;
+
+        let virtual_path = path.join(&best_name);
+        let frame = engine.decode_bytes(&buf, &virtual_path)?;
+        let src = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba_pixels.to_vec())
+            .ok_or_else(|| AetherError::ArchiveError("Invalid CBZ RGBA buffer".into()))?;
+        let thumb = DynamicImage::ImageRgba8(src)
+            .thumbnail(target, target * 2)
+            .to_rgba8();
+        let (tw, th) = thumb.dimensions();
+        let raw = Bytes::from(thumb.into_raw());
+        engine
+            .cache
+            .store_disk_thumbnail(&cache_key, target, tw, th, &raw);
+        Ok((tw, th, raw))
     }
 }

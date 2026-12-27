@@ -17,8 +17,8 @@ use crate::widgets::slide_overlay::SlideOverlay;
 use aether_core::{AppMode, ReadingDirection, UiThemePreset, ZoomMode};
 use iced::widget::text::{IntoFragment, Shaping, Wrapping};
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, slider, text, tooltip,
-    vertical_space, Column, Row, Stack,
+    button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
+    tooltip, vertical_space, Column, Row, Stack,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
 
@@ -86,25 +86,29 @@ impl AetherApp {
                 }
             }
 
-            let eased = 1.0 - (1.0 - self.hud_anim.clamp(0.0, 1.0)).powi(3);
-            let hud_visible = eased > 0.01;
-            let hud_interactive = eased > 0.18;
+            let top_eased = 1.0 - (1.0 - self.top_bar_anim.clamp(0.0, 1.0)).powi(3);
+            let top_visible = top_eased > 0.01;
+            let top_interactive = top_eased > 0.18;
 
-            let top_offset = -(HEADER_HEIGHT + 8.0) * (1.0 - eased);
-            let bottom_offset = 64.0 * (1.0 - eased);
+            let bot_eased = 1.0 - (1.0 - self.bottom_hud_anim.clamp(0.0, 1.0)).powi(3);
+            let bot_visible = bot_eased > 0.01;
+            let bot_interactive = bot_eased > 0.18;
+
+            let top_offset = -(HEADER_HEIGHT + 8.0) * (1.0 - top_eased);
+            let bottom_offset = 64.0 * (1.0 - bot_eased);
 
             let top_bar_overlay = SlideOverlay::new(
                 self.view_header_bar(p),
                 top_offset,
-                hud_visible,
-                hud_interactive,
+                top_visible,
+                top_interactive,
             );
 
             let bottom_hud_overlay = SlideOverlay::new(
                 self.view_bottom_hud(p),
                 bottom_offset,
-                hud_visible,
-                hud_interactive,
+                bot_visible,
+                bot_interactive,
             );
 
             let mut stack = Stack::new()
@@ -267,6 +271,47 @@ impl AetherApp {
                     .style(icon_button_style(p))
                     .on_press(Message::ReturnToLibrary),
                 "Back to Folder Library",
+                tooltip::Position::Bottom,
+            ));
+        }
+
+        if self.content_type == ActiveContentType::Library && self.last_reading_session.is_some() {
+            left_group = left_group.push(tip(
+                button(
+                    row![
+                        icon(IconKind::ArrowLeft, 14.0),
+                        u_text("Back").size(11),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 10])
+                .style(accent_button_style(p))
+                .on_press(Message::ResumeReading),
+                "Return to where you left off (Esc)",
+                tooltip::Position::Bottom,
+            ));
+        }
+
+        if self.library_root.is_some() {
+            let is_tracked = self.is_current_folder_tracked();
+            left_group = left_group.push(tip(
+                button(icon(
+                    if is_tracked {
+                        IconKind::StarFilled
+                    } else {
+                        IconKind::StarOutline
+                    },
+                    16.0,
+                ))
+                .padding([6, 8])
+                .style(icon_toggle_style(p, is_tracked))
+                .on_press(Message::ToggleTrackCurrentFolder),
+                if is_tracked {
+                    "Tracking enabled ★ — Saves progress, Read badges & auto-resume (click to pause)"
+                } else {
+                    "Track this manga/folder ★ — Save progress, Read badges & resume where you left off"
+                },
                 tooltip::Position::Bottom,
             ));
         }
@@ -502,6 +547,49 @@ impl AetherApp {
     }
 
     fn view_bottom_hud(&self, p: UiPalette) -> Element<'_, Message> {
+        let total_items = match self.content_type {
+            ActiveContentType::Pdf | ActiveContentType::Cbz => self.current_doc_page_count(),
+            ActiveContentType::Image => self.directory_files.len(),
+            _ => 0,
+        };
+
+        let center_counter: Element<'_, Message> = if self.page_jump_editing {
+            row![
+                text_input("Page / % / +N", &self.page_jump_input)
+                    .id(self.page_jump_input_id.clone())
+                    .width(Length::Fixed(64.0))
+                    .size(11)
+                    .padding([3, 6])
+                    .on_input(Message::PageJumpInputChanged)
+                    .on_submit(Message::PageJumpSubmit),
+                u_text(format!("/ {}", total_items))
+                    .size(11)
+                    .color(p.text_muted)
+                    .wrapping(Wrapping::None),
+                button(icon(IconKind::Close, 11.0))
+                    .padding([3, 4])
+                    .style(icon_button_style(p))
+                    .on_press(Message::CancelPageJumpEdit),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            tip(
+                button(
+                    u_text(self.header_counter_text())
+                        .size(11)
+                        .color(p.text_primary)
+                        .wrapping(Wrapping::None),
+                )
+                .padding([4, 8])
+                .style(icon_button_style(p))
+                .on_press(Message::StartPageJumpEdit),
+                "Click to jump to page (e.g. 42, 50%, +10, last)",
+                tooltip::Position::Top,
+            )
+        };
+
         let nav_pill = container(
             row![
                 tip(
@@ -512,10 +600,7 @@ impl AetherApp {
                     "Previous (←)",
                     tooltip::Position::Top,
                 ),
-                u_text(self.header_counter_text())
-                    .size(11)
-                    .color(p.text_primary)
-                    .wrapping(Wrapping::None),
+                center_counter,
                 tip(
                     button(icon(IconKind::ChevronRight, 15.0))
                         .padding([6, 9])
