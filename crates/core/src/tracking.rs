@@ -29,10 +29,50 @@ pub struct TrackedFolder {
     pub display_name: String,
     pub tracked: bool,
     pub last_chapter_key: Option<String>,
+    pub last_chapter_title: Option<String>,
     pub last_page: usize,
     pub last_total_pages: usize,
+    pub cached_total_chapters: usize,
+    pub saved_zoom: Option<f32>,
     pub updated_at: u64,
     pub chapters: HashMap<String, ChapterProgress>,
+}
+
+/// Converts a Unix timestamp into a human-friendly relative date label (e.g. `Today`, `Yesterday`,
+/// `3 days ago`, or `YYYY-MM-DD`).
+pub fn format_relative_timestamp(unix_secs: u64, now_secs: u64) -> String {
+    if unix_secs == 0 {
+        return String::new();
+    }
+    let diff = now_secs.saturating_sub(unix_secs);
+    if diff < 60 {
+        "Just now".into()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 && (now_secs / 86_400) == (unix_secs / 86_400) {
+        "Today".into()
+    } else if (now_secs / 86_400).saturating_sub(unix_secs / 86_400) == 1 {
+        "Yesterday".into()
+    } else if diff < 7 * 86_400 {
+        format!("{} days ago", (now_secs / 86_400).saturating_sub(unix_secs / 86_400).max(1))
+    } else {
+        // Howard Hinnant civil-from-days algorithm
+        let z = (unix_secs / 86_400) as i64 + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!("{:04}-{:02}-{:02}", y, m, d)
+    }
+}
+
+pub fn current_unix_secs() -> u64 {
+    now_unix_secs()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -175,11 +215,55 @@ impl LibraryTracker {
         ch.updated_at = ts;
 
         folder.last_chapter_key = Some(ch_key);
+        folder.last_chapter_title = entry_path
+            .file_stem()
+            .or_else(|| entry_path.file_name())
+            .map(|s| s.to_string_lossy().to_string());
         folder.last_page = clamped_page;
         folder.last_total_pages = ch.total_pages;
         folder.updated_at = ts;
 
         !was_completed && ch.completed
+    }
+
+    pub fn set_folder_zoom(&mut self, dir: &Path, zoom: f32) {
+        let key = Self::canonical_folder_key(dir);
+        if let Some(folder) = self.folders.get_mut(&key) {
+            if folder.tracked {
+                folder.saved_zoom = Some(zoom.clamp(0.35, 4.5));
+            }
+        }
+    }
+
+    pub fn get_folder_zoom(&self, dir: &Path) -> Option<f32> {
+        let key = Self::canonical_folder_key(dir);
+        self.folders
+            .get(&key)
+            .filter(|f| f.tracked)
+            .and_then(|f| f.saved_zoom)
+            .map(|z| z.clamp(0.35, 4.5))
+    }
+
+    pub fn set_folder_total_chapters(&mut self, dir: &Path, total: usize) {
+        let key = Self::canonical_folder_key(dir);
+        if let Some(folder) = self.folders.get_mut(&key) {
+            if folder.tracked {
+                folder.cached_total_chapters = total;
+            }
+        }
+    }
+
+    /// Returns all actively tracked folders whose path still exists on disk, sorted by most
+    /// recently read first.
+    pub fn tracked_folders_sorted(&self) -> Vec<TrackedFolder> {
+        let mut out: Vec<TrackedFolder> = self
+            .folders
+            .values()
+            .filter(|f| f.tracked && Path::new(&f.folder_path).is_dir())
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
     }
 
     /// Toggles read/unread status manually for a chapter inside a tracked folder.
@@ -273,6 +357,30 @@ mod tests {
         assert!(!reloaded.toggle_chapter_completed(&tmp_dir, &ch2));
         assert_eq!(reloaded.stats_for_entries(&tmp_dir, &expanded), (1, 4));
 
+        // Saved zoom persists across reloads
+        reloaded.set_folder_zoom(&tmp_dir, 0.67);
+        reloaded.set_folder_total_chapters(&tmp_dir, 4);
+        reloaded.save_to(&json_path).unwrap();
+        let reloaded2 = LibraryTracker::load_from(&json_path);
+        assert!((reloaded2.get_folder_zoom(&tmp_dir).unwrap() - 0.67).abs() < 0.001);
+        let list = reloaded2.tracked_folders_sorted();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].last_chapter_title.as_deref(), Some("Ch 02"));
+        assert_eq!(list[0].cached_total_chapters, 4);
+
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn relative_timestamp_formats_human_labels() {
+        let day = 86_400;
+        let base = 20_000 * day + 40_000;
+        assert_eq!(format_relative_timestamp(base - 15, base), "Just now");
+        assert_eq!(format_relative_timestamp(base - 300, base), "5m ago");
+        assert_eq!(format_relative_timestamp(base - 7200, base), "Today");
+        assert_eq!(format_relative_timestamp(base - day, base), "Yesterday");
+        assert_eq!(format_relative_timestamp(base - 3 * day, base), "3 days ago");
+        assert_eq!(format_relative_timestamp(0, 0), "");
+        assert!(format_relative_timestamp(base - 30 * day, base).contains('-'));
     }
 }

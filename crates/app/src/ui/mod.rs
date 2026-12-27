@@ -17,10 +17,10 @@ use crate::widgets::slide_overlay::SlideOverlay;
 use aether_core::{AppMode, ReadingDirection, UiThemePreset, ZoomMode};
 use iced::widget::text::{IntoFragment, Shaping, Wrapping};
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
-    tooltip, vertical_space, Column, Row, Stack,
+    button, column, container, horizontal_space, image as iced_image, row, scrollable, slider,
+    text, text_input, tooltip, vertical_space, Column, Row, Stack,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Vector};
 
 /// Unicode / Arabic-safe text helper using `Shaping::Advanced` (HarfBuzz + BiDi + font fallback).
 pub fn u_text<'a>(content: impl IntoFragment<'a>) -> iced::widget::Text<'a> {
@@ -263,6 +263,17 @@ impl AetherApp {
         ]
         .spacing(4)
         .align_y(Alignment::Center);
+
+        if self.content_type != ActiveContentType::None {
+            left_group = left_group.push(tip(
+                button(icon(IconKind::Home, 16.0))
+                    .padding([6, 8])
+                    .style(icon_button_style(p))
+                    .on_press(Message::GoHome),
+                "Home — Tracked Series",
+                tooltip::Position::Bottom,
+            ));
+        }
 
         if !self.library_items.is_empty() && self.content_type != ActiveContentType::Library {
             left_group = left_group.push(tip(
@@ -797,45 +808,288 @@ impl AetherApp {
     }
 
     fn view_empty_state(&self, p: UiPalette) -> Element<'_, Message> {
-        container(
-            column![
-                u_text("AetherView").size(28).color(p.text_primary),
-                u_text("Drop images, PDFs, CBZ archives, or a manga folder anywhere")
-                    .size(13)
-                    .color(p.text_muted),
-                row![
-                    button(
-                        row![icon(IconKind::OpenFile, 16.0), u_text("Open File").size(13)]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                    )
-                    .padding([9, 18])
-                    .style(accent_button_style(p))
-                    .on_press(Message::RequestOpenFiles),
-                    button(
-                        row![
-                            icon(IconKind::OpenFolder, 16.0),
-                            u_text("Open Folder / Library").size(13)
-                        ]
+        let tracked_folders = self.tracker.tracked_folders_sorted();
+        let now_secs = aether_core::tracking::current_unix_secs();
+
+        let hero = column![
+            u_text("AetherView").size(30).color(p.text_primary),
+            u_text("Drop images, PDFs, CBZ archives, or a manga folder anywhere")
+                .size(13)
+                .color(p.text_muted),
+            row![
+                button(
+                    row![icon(IconKind::OpenFile, 16.0), u_text("Open File").size(13)]
                         .spacing(8)
                         .align_y(Alignment::Center),
-                    )
-                    .padding([9, 18])
-                    .style(pill_button_style(p))
-                    .on_press(Message::RequestOpenDirectory),
-                ]
-                .spacing(12),
-                u_text("Double-Click / F Fullscreen  ·  Ctrl+Alt+S Settings  ·  E Edit  ·  Ctrl+F Search  ·  [ / ] Chapters")
-                    .size(11)
-                    .color(p.text_muted),
+                )
+                .padding([9, 18])
+                .style(accent_button_style(p))
+                .on_press(Message::RequestOpenFiles),
+                button(
+                    row![
+                        icon(IconKind::OpenFolder, 16.0),
+                        u_text("Open Folder / Library").size(13)
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([9, 18])
+                .style(pill_button_style(p))
+                .on_press(Message::RequestOpenDirectory),
             ]
-            .spacing(16)
-            .align_x(Alignment::Center),
+            .spacing(12),
+            u_text("Double-Click / F Fullscreen  ·  Ctrl+Alt+S Settings  ·  E Edit  ·  Ctrl+F Search  ·  [ / ] Chapters")
+                .size(11)
+                .color(p.text_muted),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center);
+
+        if tracked_folders.is_empty() {
+            return container(hero)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(canvas_backdrop_style(p))
+                .into();
+        }
+
+        // Responsive Tracked Series Shelf right on the Home screen!
+        let avail_w = (self.window_width - 72.0).max(340.0);
+        let card_w: f32 = 340.0;
+        let spacing: f32 = 16.0;
+        let cols = ((avail_w + spacing) / (card_w + spacing))
+            .floor()
+            .max(1.0) as usize;
+
+        let mut grid = Column::new().spacing(spacing);
+        for chunk in tracked_folders.chunks(cols) {
+            let mut r = Row::new().spacing(spacing);
+            for folder in chunk {
+                let path = std::path::PathBuf::from(&folder.folder_path);
+                let completed = folder.chapters.values().filter(|c| c.completed).count();
+                let total_ch = folder.cached_total_chapters.max(folder.chapters.len());
+                let ratio = if total_ch > 0 {
+                    (completed as f32 / total_ch as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pct = (ratio * 100.0).round() as u32;
+                let when = aether_core::tracking::format_relative_timestamp(folder.updated_at, now_secs);
+
+                let cover_view: Element<'_, Message> =
+                    if let Some((_, _, handle)) = self.home_series_covers.get(&folder.folder_path) {
+                        iced_image(handle.clone())
+                            .width(Length::Fixed(88.0))
+                            .height(Length::Fixed(126.0))
+                            .content_fit(ContentFit::Cover)
+                            .into()
+                    } else {
+                        container(icon(IconKind::Library, 22.0))
+                            .width(Length::Fixed(88.0))
+                            .height(Length::Fixed(126.0))
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(p.bg_canvas)),
+                                border: Border {
+                                    color: p.border,
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                ..Default::default()
+                            })
+                            .into()
+                    };
+
+                let last_ch_label = folder
+                    .last_chapter_title
+                    .clone()
+                    .or_else(|| folder.last_chapter_key.clone())
+                    .unwrap_or_else(|| "Not started yet".into());
+                let page_label = if folder.last_total_pages > 0 {
+                    format!(
+                        "{}  ·  P.{} / {}",
+                        Self::truncate_title(&last_ch_label, 20),
+                        folder.last_page + 1,
+                        folder.last_total_pages
+                    )
+                } else if folder.last_chapter_key.is_some() {
+                    format!(
+                        "{}  ·  P.{}",
+                        Self::truncate_title(&last_ch_label, 22),
+                        folder.last_page + 1
+                    )
+                } else {
+                    last_ch_label
+                };
+
+                let fill_p = (ratio * 1000.0).round() as u16;
+                let rest_p = 1000u16.saturating_sub(fill_p);
+                let progress_bar = container(
+                    row![
+                        container(horizontal_space())
+                            .width(Length::FillPortion(fill_p.max(if ratio > 0.0 { 1 } else { 0 })))
+                            .height(Length::Fixed(4.0))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(p.accent)),
+                                border: Border {
+                                    radius: 2.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        container(horizontal_space())
+                            .width(Length::FillPortion(rest_p.max(1)))
+                            .height(Length::Fixed(4.0)),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fixed(4.0)),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(4.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+
+                let mut meta_badges = row![
+                    u_text(format!("{}/{} read ({}%)", completed, total_ch, pct))
+                        .size(10)
+                        .color(p.text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                if let Some(z) = folder.saved_zoom {
+                    if (z - 1.0).abs() > 0.02 {
+                        meta_badges = meta_badges.push(
+                            container(
+                                u_text(format!("{:.0}%", z * 100.0))
+                                    .size(9)
+                                    .color(p.accent),
+                            )
+                            .padding([1, 5])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(p.accent_soft)),
+                                border: Border {
+                                    color: p.accent_border,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                }
+                if !when.is_empty() {
+                    meta_badges = meta_badges
+                        .push(horizontal_space())
+                        .push(u_text(when).size(10).color(p.text_muted));
+                }
+
+                let details = column![
+                    row![
+                        u_text(Self::truncate_title(&folder.display_name, 22))
+                            .size(14)
+                            .color(p.text_primary)
+                            .wrapping(Wrapping::None),
+                        horizontal_space(),
+                        tip(
+                            button(icon(IconKind::StarFilled, 13.0))
+                                .padding([3, 5])
+                                .style(icon_button_style(p))
+                                .on_press(Message::UntrackFolderPath(path.clone())),
+                            "Remove from Tracked Series",
+                            tooltip::Position::Top,
+                        ),
+                    ]
+                    .align_y(Alignment::Center),
+                    u_text(page_label)
+                        .size(11)
+                        .color(p.text_muted)
+                        .wrapping(Wrapping::None),
+                    progress_bar,
+                    meta_badges,
+                    vertical_space(),
+                    row![
+                        button(
+                            row![icon(IconKind::Play, 11.0), u_text("Continue").size(11)]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                        )
+                        .padding([5, 11])
+                        .style(accent_button_style(p))
+                        .on_press(Message::OpenTrackedSeries {
+                            folder_path: path.clone(),
+                            resume_directly: true,
+                        }),
+                        button(
+                            row![icon(IconKind::Library, 11.0), u_text("Grid").size(11)]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                        )
+                        .padding([5, 10])
+                        .style(pill_button_style(p))
+                        .on_press(Message::OpenTrackedSeries {
+                            folder_path: path,
+                            resume_directly: false,
+                        }),
+                    ]
+                    .spacing(6),
+                ]
+                .spacing(6)
+                .width(Length::Fill)
+                .height(Length::Fixed(126.0));
+
+                let card = container(
+                    row![cover_view, details]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fixed(card_w))
+                .padding(10)
+                .style(card_style(p));
+
+                r = r.push(card);
+            }
+            grid = grid.push(r);
+        }
+
+        let shelf = column![
+            row![
+                icon(IconKind::StarFilled, 16.0),
+                u_text("Tracked Series").size(16).color(p.text_primary),
+                u_text(format!("({})", tracked_folders.len()))
+                    .size(12)
+                    .color(p.text_muted),
+                horizontal_space(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            grid,
+        ]
+        .spacing(14)
+        .width(Length::Fill);
+
+        container(
+            scrollable(
+                column![hero, shelf]
+                    .spacing(34)
+                    .align_x(Alignment::Center)
+                    .padding([36, 36])
+                    .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
         .style(canvas_backdrop_style(p))
         .into()
     }

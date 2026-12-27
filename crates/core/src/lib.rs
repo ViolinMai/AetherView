@@ -10,7 +10,7 @@ pub use config::{
     ZoomMode,
 };
 pub use error::{AetherError, AetherResult};
-pub use natural_sort::natural_cmp;
+pub use natural_sort::{extract_chapter_badge, natural_cmp, smart_chapter_cmp};
 pub use scheduler::{SharedScheduler, TaskPriority, TaskScheduler};
 pub use tracking::{ChapterProgress, LibraryTracker, TrackedFolder};
 pub use types::*;

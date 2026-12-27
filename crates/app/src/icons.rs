@@ -43,6 +43,7 @@ pub enum IconKind {
     StarFilled,
     Play,
     ArrowLeft,
+    Home,
 }
 
 pub fn icon<'a, Message: 'a>(kind: IconKind, size: f32) -> Element<'a, Message> {
@@ -87,6 +88,7 @@ pub fn icon<'a, Message: 'a>(kind: IconKind, size: f32) -> Element<'a, Message> 
         IconKind::StarFilled => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="white" stroke="white" stroke-width="1.5" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"#,
         IconKind::Play => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="white" stroke="white" stroke-width="1.5" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>"#,
         IconKind::ArrowLeft => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>"#,
+        IconKind::Home => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-6h6v6"/></svg>"#,
     };
 
     let handle = svg::Handle::from_memory(raw_svg.as_bytes());

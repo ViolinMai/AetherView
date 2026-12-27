@@ -105,6 +105,7 @@ pub struct AppConfig {
     pub ocr_models_dir: PathBuf,
     pub recent_files: Vec<PathBuf>,
     pub document_bookmarks: HashMap<String, usize>,
+    pub document_zooms: HashMap<String, f32>,
     pub window_width: u32,
     pub window_height: u32,
 }
@@ -137,6 +138,7 @@ impl Default for AppConfig {
             ocr_models_dir: models_dir,
             recent_files: Vec::new(),
             document_bookmarks: HashMap::new(),
+            document_zooms: HashMap::new(),
             window_width: 1600,
             window_height: 960,
         }
@@ -204,5 +206,17 @@ impl AppConfig {
         self.document_bookmarks
             .get(&path.to_string_lossy().to_string())
             .copied()
+    }
+
+    pub fn save_zoom(&mut self, path: &Path, zoom: f32) {
+        self.document_zooms
+            .insert(path.to_string_lossy().to_string(), zoom.clamp(0.35, 4.5));
+    }
+
+    pub fn get_zoom(&self, path: &Path) -> Option<f32> {
+        self.document_zooms
+            .get(&path.to_string_lossy().to_string())
+            .copied()
+            .map(|z| z.clamp(0.35, 4.5))
     }
 }

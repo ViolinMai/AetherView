@@ -69,10 +69,13 @@ pub struct AetherApp {
     pub page_jump_input: String,
     pub page_jump_input_id: iced::widget::text_input::Id,
 
-    // Persistent Manga/Folder Reading Tracker
+    // Persistent Manga/Folder Reading Tracker & Home Shelf
     pub tracker: LibraryTracker,
     pub last_tracker_save: Instant,
+    pub last_zoom_save: Instant,
     pub last_reading_session: Option<LastReadingSession>,
+    pub home_series_covers: HashMap<String, (u32, u32, ImageHandle)>,
+    pub home_inflight_covers: HashSet<String>,
 
     // Core Subsystems
     pub scheduler: SharedScheduler,
@@ -239,7 +242,10 @@ impl AetherApp {
             page_jump_input_id: iced::widget::text_input::Id::new("aether_page_jump_input"),
             tracker,
             last_tracker_save: Instant::now(),
+            last_zoom_save: Instant::now(),
             last_reading_session: None,
+            home_series_covers: HashMap::new(),
+            home_inflight_covers: HashSet::new(),
             scheduler,
             gpu_manager,
             image_engine,
@@ -341,7 +347,8 @@ impl AetherApp {
             return (app, task);
         }
 
-        (app, Task::none())
+        let home_task = app.schedule_home_tracked_covers();
+        (app, home_task)
     }
 
     pub fn sync_palette_and_save(&mut self) {

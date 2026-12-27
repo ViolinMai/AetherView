@@ -260,6 +260,7 @@ impl AetherApp {
 
         self.doc_zoom = next_zoom;
         self.doc_last_zoom_instant = Some(Instant::now());
+        self.save_current_doc_zoom(false);
 
         let is_cbz = self.content_type == ActiveContentType::Cbz;
         let next_page_w = compute_doc_page_width(vp_w, next_zoom, is_cbz);

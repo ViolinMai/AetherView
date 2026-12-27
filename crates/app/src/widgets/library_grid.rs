@@ -9,15 +9,18 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::mouse::{self, Button, Cursor, ScrollDelta};
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
-use iced::{Background, Border, Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Vector};
+use iced::{
+    Background, Border, Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Vector,
+};
 
 pub const GRID_PADDING_X: f32 = 24.0;
-pub const GRID_PADDING_Y: f32 = 14.0;
+pub const GRID_PADDING_Y: f32 = 16.0;
 pub const GRID_GAP: f32 = 18.0;
 pub const GRID_SCROLLBAR_W: f32 = 10.0;
-pub const MIN_CARD_W: f32 = 186.0;
-pub const MAX_CARD_W: f32 = 245.0;
-pub const CARD_ASPECT_H_OVER_W: f32 = 1.46;
+pub const MIN_CARD_W: f32 = 184.0;
+pub const MAX_CARD_W: f32 = 236.0;
+pub const COVER_ASPECT_H_OVER_W: f32 = 1.40;
+pub const CARD_FOOTER_H: f32 = 46.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LibraryGridMetrics {
@@ -28,6 +31,7 @@ pub struct LibraryGridMetrics {
     pub rows: usize,
     pub card_w: f32,
     pub card_h: f32,
+    pub cover_h: f32,
     pub grid_left: f32,
 }
 
@@ -42,7 +46,8 @@ impl LibraryGridMetrics {
             .max(1.0) as usize;
         let raw_card_w = (avail_w - GRID_GAP * (cols.saturating_sub(1) as f32)) / cols as f32;
         let card_w = raw_card_w.clamp(MIN_CARD_W, MAX_CARD_W).round();
-        let card_h = (card_w * CARD_ASPECT_H_OVER_W).round();
+        let cover_h = (card_w * COVER_ASPECT_H_OVER_W).round();
+        let card_h = cover_h + CARD_FOOTER_H;
         let used_w = cols as f32 * card_w + cols.saturating_sub(1) as f32 * GRID_GAP;
         let grid_left = ((safe_w - GRID_SCROLLBAR_W - used_w) * 0.5).max(GRID_PADDING_X);
         let rows = if item_count == 0 {
@@ -59,6 +64,7 @@ impl LibraryGridMetrics {
             rows,
             card_w,
             card_h,
+            cover_h,
             grid_left,
         }
     }
@@ -164,6 +170,7 @@ impl LibraryGridMetrics {
 #[derive(Clone)]
 pub struct LibraryCardData {
     pub entry_index: usize,
+    pub chapter_badge: String,
     pub title: String,
     pub badge: &'static str,
     pub badge_color: Color,
@@ -181,8 +188,9 @@ struct GridState {
     last_visible: Option<(usize, usize)>,
 }
 
-/// GPU-virtualized Manga/CBZ/PDF/Folder card grid that only draws cards inside the viewport.
-/// Deterministic portrait aspect cards prevent blank stretching regardless of folder size.
+/// GPU-virtualized Manga/CBZ/PDF/Folder card grid with strict viewport clipping
+/// (zero overlap over the Hero Header), deterministic cover + footer z-layering,
+/// and unmistakable chapter number badges.
 pub struct VirtualLibraryGrid<'a> {
     pub item_count: usize,
     pub scroll_y: f64,
@@ -191,6 +199,7 @@ pub struct VirtualLibraryGrid<'a> {
     pub card_bg_color: Color,
     pub border_color: Color,
     pub accent_color: Color,
+    pub text_primary: Color,
     pub text_muted: Color,
     pub card_for: Box<dyn Fn(usize) -> LibraryCardData + 'a>,
 }
@@ -353,9 +362,13 @@ where
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let Some(clip_root) = bounds.intersection(viewport) else {
+            return;
+        };
+
         renderer.fill_quad(
             Quad {
-                bounds,
+                bounds: clip_root,
                 border: Border::default(),
                 shadow: Shadow::default(),
             },
@@ -377,7 +390,7 @@ where
                 },
                 Point::new(bounds.center_x(), bounds.y + 84.0),
                 self.text_muted,
-                *viewport,
+                clip_root,
             );
             return;
         }
@@ -388,7 +401,7 @@ where
         };
         let max_s = metrics.max_scroll();
 
-        renderer.with_layer(bounds, |renderer| {
+        renderer.with_layer(clip_root, |renderer| {
             for pos in start..=end {
                 let (cx, doc_cy) = metrics.card_origin(pos);
                 let cy = bounds.y + (doc_cy - self.scroll_y) as f32;
@@ -396,279 +409,348 @@ where
                     Point::new(bounds.x + cx, cy),
                     Size::new(metrics.card_w, metrics.card_h),
                 );
-                if card_rect.y + card_rect.height < bounds.y - 20.0
-                    || card_rect.y > bounds.y + bounds.height + 20.0
-                {
+                let Some(clipped_card) = card_rect.intersection(&clip_root) else {
                     continue;
-                }
+                };
+
+                let cover_rect = Rectangle::new(
+                    Point::new(card_rect.x, card_rect.y),
+                    Size::new(card_rect.width, metrics.cover_h),
+                );
+                let footer_rect = Rectangle::new(
+                    Point::new(card_rect.x, card_rect.y + metrics.cover_h),
+                    Size::new(card_rect.width, CARD_FOOTER_H),
+                );
 
                 let data = (self.card_for)(pos);
-                let hovered = cursor.is_over(card_rect);
+                let hovered = cursor.is_over(clipped_card);
 
-                // Subtle drop shadow + card container backdrop
+                // Base card shadow & background strictly clipped to visible viewport
                 renderer.fill_quad(
                     Quad {
                         bounds: card_rect,
                         border: Border {
                             color: Color::TRANSPARENT,
                             width: 0.0,
-                            radius: 11.0.into(),
+                            radius: 10.0.into(),
                         },
                         shadow: Shadow {
-                            color: Color::from_rgba(0.0, 0.0, 0.0, if hovered { 0.55 } else { 0.34 }),
-                            offset: Vector::new(0.0, if hovered { 8.0 } else { 4.0 }),
-                            blur_radius: if hovered { 18.0 } else { 10.0 },
+                            color: Color::from_rgba(
+                                0.0,
+                                0.0,
+                                0.0,
+                                if hovered { 0.55 } else { 0.34 },
+                            ),
+                            offset: Vector::new(0.0, if hovered { 7.0 } else { 4.0 }),
+                            blur_radius: if hovered { 16.0 } else { 9.0 },
                         },
                     },
                     Background::Color(self.card_bg_color),
                 );
 
-                // Clipped cover image inside card bounds
-                renderer.with_layer(card_rect, |renderer| {
-                    if let Some((tw, th, handle)) = data.cover {
-                        let img_asp = (tw.max(1) as f32) / (th.max(1) as f32);
-                        let box_asp = card_rect.width / card_rect.height.max(1.0);
-                        // Smart cover-fill for portrait covers so thumbnails look full-bleed & bold;
-                        // contain for wide landscape spreads so panels aren't brutally cropped.
-                        let (dw, dh) = if (0.45..=1.18).contains(&img_asp) {
-                            if img_asp > box_asp {
-                                (card_rect.height * img_asp, card_rect.height)
+                if let Some(clipped_cover) = cover_rect.intersection(&clip_root) {
+                    // Layer 1: Cover image ONLY (strictly inside clipped_cover)
+                    renderer.with_layer(clipped_cover, |renderer| {
+                        if let Some((tw, th, handle)) = data.cover {
+                            let img_asp = (tw.max(1) as f32) / (th.max(1) as f32);
+                            let box_asp = cover_rect.width / cover_rect.height.max(1.0);
+                            let (dw, dh) = if (0.45..=1.18).contains(&img_asp) {
+                                // Smart cover-fill for portrait manga covers
+                                if img_asp > box_asp {
+                                    (cover_rect.height * img_asp, cover_rect.height)
+                                } else {
+                                    (cover_rect.width, cover_rect.width / img_asp)
+                                }
+                            } else if img_asp > box_asp {
+                                (cover_rect.width, cover_rect.width / img_asp)
                             } else {
-                                (card_rect.width, card_rect.width / img_asp)
-                            }
-                        } else if img_asp > box_asp {
-                            (card_rect.width, card_rect.width / img_asp)
+                                (cover_rect.height * img_asp, cover_rect.height)
+                            };
+                            let fitted = Rectangle::new(
+                                Point::new(
+                                    cover_rect.x + (cover_rect.width - dw) * 0.5,
+                                    cover_rect.y + (cover_rect.height - dh) * 0.5,
+                                ),
+                                Size::new(dw, dh),
+                            );
+                            renderer.draw_image(
+                                iced::advanced::image::Image {
+                                    handle,
+                                    filter_method: iced::widget::image::FilterMethod::Linear,
+                                    rotation: iced::Radians(0.0),
+                                    opacity: if data.is_completed { 0.55 } else { 1.0 },
+                                    snap: true,
+                                },
+                                fitted,
+                            );
                         } else {
-                            (card_rect.height * img_asp, card_rect.height)
-                        };
-                        let fitted = Rectangle::new(
-                            Point::new(
-                                card_rect.x + (card_rect.width - dw) * 0.5,
-                                card_rect.y + (card_rect.height - dh) * 0.5,
-                            ),
-                            Size::new(dw, dh),
-                        );
-                        renderer.draw_image(
-                            iced::advanced::image::Image {
-                                handle,
-                                filter_method: iced::widget::image::FilterMethod::Linear,
-                                rotation: iced::Radians(0.0),
-                                opacity: if data.is_completed { 0.52 } else { 1.0 },
-                                snap: true,
-                            },
-                            fitted,
-                        );
-                    } else {
-                        // Clean centered placeholder while cover is decoding
-                        renderer.fill_text(
-                            Text {
-                                content: data.badge.into(),
-                                bounds: Size::new(card_rect.width, 28.0),
-                                size: renderer.default_size() * 0.85,
-                                line_height: LineHeight::default(),
-                                font: renderer.default_font(),
-                                horizontal_alignment: Horizontal::Center,
-                                vertical_alignment: Vertical::Center,
-                                shaping: Shaping::Advanced,
-                                wrapping: Wrapping::None,
-                            },
-                            Point::new(card_rect.center_x(), card_rect.center_y() - 22.0),
-                            self.text_muted,
-                            card_rect,
-                        );
-                        renderer.fill_text(
-                            Text {
-                                content: format!("#{}", data.entry_index + 1),
-                                bounds: Size::new(card_rect.width, 24.0),
-                                size: renderer.default_size() * 1.1,
-                                line_height: LineHeight::default(),
-                                font: renderer.default_font(),
-                                horizontal_alignment: Horizontal::Center,
-                                vertical_alignment: Vertical::Center,
-                                shaping: Shaping::Advanced,
-                                wrapping: Wrapping::None,
-                            },
-                            Point::new(card_rect.center_x(), card_rect.center_y() + 4.0),
-                            Color { a: 0.45, ..self.text_muted },
-                            card_rect,
-                        );
-                    }
+                            renderer.fill_text(
+                                Text {
+                                    content: data.chapter_badge.clone(),
+                                    bounds: Size::new(cover_rect.width, 32.0),
+                                    size: renderer.default_size() * 1.35,
+                                    line_height: LineHeight::default(),
+                                    font: renderer.default_font(),
+                                    horizontal_alignment: Horizontal::Center,
+                                    vertical_alignment: Vertical::Center,
+                                    shaping: Shaping::Advanced,
+                                    wrapping: Wrapping::None,
+                                },
+                                Point::new(cover_rect.center_x(), cover_rect.center_y() - 10.0),
+                                self.text_primary,
+                                clipped_cover,
+                            );
+                            renderer.fill_text(
+                                Text {
+                                    content: data.badge.into(),
+                                    bounds: Size::new(cover_rect.width, 20.0),
+                                    size: renderer.default_size() * 0.72,
+                                    line_height: LineHeight::default(),
+                                    font: renderer.default_font(),
+                                    horizontal_alignment: Horizontal::Center,
+                                    vertical_alignment: Vertical::Center,
+                                    shaping: Shaping::Advanced,
+                                    wrapping: Wrapping::None,
+                                },
+                                Point::new(cover_rect.center_x(), cover_rect.center_y() + 18.0),
+                                self.text_muted,
+                                clipped_cover,
+                            );
+                        }
+                    });
 
-                    // Dimming veil over completed chapters
-                    if data.is_completed {
+                    // Layer 2: Badges, read dimming veil, and bottom progress bar ON TOP of image
+                    renderer.with_layer(clipped_cover, |renderer| {
+                        if data.is_completed {
+                            renderer.fill_quad(
+                                Quad {
+                                    bounds: cover_rect,
+                                    border: Border::default(),
+                                    shadow: Shadow::default(),
+                                },
+                                Background::Color(Color::from_rgba(0.03, 0.04, 0.06, 0.48)),
+                            );
+                        }
+
+                        // Top-left bold Chapter Number pill (e.g. `#34`, `#10.5`, `V2 · 10.5`)
+                        let ch_w = ((data.chapter_badge.chars().count() as f32) * 8.2 + 16.0)
+                            .clamp(40.0, 96.0);
+                        let ch_rect = Rectangle::new(
+                            Point::new(cover_rect.x + 8.0, cover_rect.y + 8.0),
+                            Size::new(ch_w, 22.0),
+                        );
                         renderer.fill_quad(
                             Quad {
-                                bounds: card_rect,
-                                border: Border::default(),
-                                shadow: Shadow::default(),
+                                bounds: ch_rect,
+                                border: Border {
+                                    color: Color {
+                                        a: 0.72,
+                                        ..self.accent_color
+                                    },
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                shadow: Shadow {
+                                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+                                    offset: Vector::new(0.0, 2.0),
+                                    blur_radius: 4.0,
+                                },
                             },
-                            Background::Color(Color::from_rgba(0.03, 0.04, 0.06, 0.44)),
+                            Background::Color(Color::from_rgba(0.05, 0.06, 0.10, 0.90)),
                         );
-                    }
+                        renderer.fill_text(
+                            Text {
+                                content: data.chapter_badge.clone(),
+                                bounds: Size::new(ch_rect.width, ch_rect.height),
+                                size: renderer.default_size() * 0.68,
+                                line_height: LineHeight::default(),
+                                font: renderer.default_font(),
+                                horizontal_alignment: Horizontal::Center,
+                                vertical_alignment: Vertical::Center,
+                                shaping: Shaping::Advanced,
+                                wrapping: Wrapping::None,
+                            },
+                            Point::new(ch_rect.center_x(), ch_rect.center_y()),
+                            Color::WHITE,
+                            clipped_cover,
+                        );
 
-                    // Layered bottom gradient scrim for legible title & progress label
-                    let bands: [(f32, f32); 4] = [
-                        (76.0, 0.18),
-                        (62.0, 0.42),
-                        (46.0, 0.68),
-                        (30.0, 0.86),
-                    ];
-                    for (h, alpha) in bands {
+                        // Top-right Status Pill (`✓ READ` / `ACTIVE` / format)
+                        if data.is_completed {
+                            let read_rect = Rectangle::new(
+                                Point::new(cover_rect.x + cover_rect.width - 66.0, cover_rect.y + 8.0),
+                                Size::new(58.0, 22.0),
+                            );
+                            renderer.fill_quad(
+                                Quad {
+                                    bounds: read_rect,
+                                    border: Border {
+                                        color: Color::from_rgba(0.29, 0.87, 0.50, 0.65),
+                                        width: 1.0,
+                                        radius: 6.0.into(),
+                                    },
+                                    shadow: Shadow::default(),
+                                },
+                                Background::Color(Color::from_rgba(0.04, 0.18, 0.10, 0.92)),
+                            );
+                            renderer.fill_text(
+                                Text {
+                                    content: "✓ READ".into(),
+                                    bounds: Size::new(read_rect.width, read_rect.height),
+                                    size: renderer.default_size() * 0.60,
+                                    line_height: LineHeight::default(),
+                                    font: renderer.default_font(),
+                                    horizontal_alignment: Horizontal::Center,
+                                    vertical_alignment: Vertical::Center,
+                                    shaping: Shaping::Advanced,
+                                    wrapping: Wrapping::None,
+                                },
+                                Point::new(read_rect.center_x(), read_rect.center_y()),
+                                Color::from_rgb8(74, 222, 128),
+                                clipped_cover,
+                            );
+                        } else if data.is_active {
+                            let cur_rect = Rectangle::new(
+                                Point::new(cover_rect.x + cover_rect.width - 68.0, cover_rect.y + 8.0),
+                                Size::new(60.0, 22.0),
+                            );
+                            renderer.fill_quad(
+                                Quad {
+                                    bounds: cur_rect,
+                                    border: Border {
+                                        color: Color {
+                                            a: 0.85,
+                                            ..self.accent_color
+                                        },
+                                        width: 1.0,
+                                        radius: 6.0.into(),
+                                    },
+                                    shadow: Shadow::default(),
+                                },
+                                Background::Color(Color::from_rgba(0.10, 0.06, 0.18, 0.92)),
+                            );
+                            renderer.fill_text(
+                                Text {
+                                    content: "READING".into(),
+                                    bounds: Size::new(cur_rect.width, cur_rect.height),
+                                    size: renderer.default_size() * 0.54,
+                                    line_height: LineHeight::default(),
+                                    font: renderer.default_font(),
+                                    horizontal_alignment: Horizontal::Center,
+                                    vertical_alignment: Vertical::Center,
+                                    shaping: Shaping::Advanced,
+                                    wrapping: Wrapping::None,
+                                },
+                                Point::new(cur_rect.center_x(), cur_rect.center_y()),
+                                Color::WHITE,
+                                clipped_cover,
+                            );
+                        }
+
+                        // Progress bar pinned flush along bottom of cover
+                        if data.progress_ratio.is_some() || data.is_completed {
+                            let bar_h = 4.5;
+                            let ratio = if data.is_completed {
+                                1.0
+                            } else {
+                                data.progress_ratio.unwrap_or(0.0).clamp(0.0, 1.0)
+                            };
+                            let bar_y = cover_rect.y + cover_rect.height - bar_h;
+                            renderer.fill_quad(
+                                Quad {
+                                    bounds: Rectangle::new(
+                                        Point::new(cover_rect.x, bar_y),
+                                        Size::new(cover_rect.width, bar_h),
+                                    ),
+                                    border: Border::default(),
+                                    shadow: Shadow::default(),
+                                },
+                                Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55)),
+                            );
+                            renderer.fill_quad(
+                                Quad {
+                                    bounds: Rectangle::new(
+                                        Point::new(cover_rect.x, bar_y),
+                                        Size::new((cover_rect.width * ratio).max(5.0), bar_h),
+                                    ),
+                                    border: Border::default(),
+                                    shadow: Shadow::default(),
+                                },
+                                Background::Color(if data.is_completed {
+                                    Color::from_rgb8(74, 222, 128)
+                                } else {
+                                    self.accent_color
+                                }),
+                            );
+                        }
+                    });
+                }
+
+                // Layer 3: Dedicated solid footer strip below cover (high contrast on all themes)
+                if let Some(clipped_footer) = footer_rect.intersection(&clip_root) {
+                    renderer.with_layer(clipped_footer, |renderer| {
                         renderer.fill_quad(
                             Quad {
                                 bounds: Rectangle::new(
-                                    Point::new(card_rect.x, card_rect.y + card_rect.height - h),
-                                    Size::new(card_rect.width, h),
+                                    Point::new(footer_rect.x, footer_rect.y),
+                                    Size::new(footer_rect.width, footer_rect.height),
+                                ),
+                                border: Border {
+                                    color: Color::TRANSPARENT,
+                                    width: 0.0,
+                                    radius: iced::border::Radius {
+                                        top_left: 0.0,
+                                        top_right: 0.0,
+                                        bottom_right: 10.0,
+                                        bottom_left: 10.0,
+                                    },
+                                },
+                                shadow: Shadow::default(),
+                            },
+                            Background::Color(self.card_bg_color),
+                        );
+
+                        // Top divider line
+                        renderer.fill_quad(
+                            Quad {
+                                bounds: Rectangle::new(
+                                    Point::new(footer_rect.x, footer_rect.y),
+                                    Size::new(footer_rect.width, 1.0),
                                 ),
                                 border: Border::default(),
                                 shadow: Shadow::default(),
                             },
-                            Background::Color(Color::from_rgba(0.03, 0.04, 0.06, alpha)),
+                            Background::Color(self.border_color),
                         );
-                    }
 
-                    // Top-left format badge pill
-                    let badge_w = if data.badge.len() > 3 { 58.0 } else { 38.0 };
-                    let badge_rect = Rectangle::new(
-                        Point::new(card_rect.x + 8.0, card_rect.y + 8.0),
-                        Size::new(badge_w, 20.0),
-                    );
-                    renderer.fill_quad(
-                        Quad {
-                            bounds: badge_rect,
-                            border: Border {
-                                color: Color { a: 0.45, ..data.badge_color },
-                                width: 1.0,
-                                radius: 5.0.into(),
-                            },
-                            shadow: Shadow::default(),
-                        },
-                        Background::Color(Color::from_rgba(0.06, 0.07, 0.10, 0.82)),
-                    );
-                    renderer.fill_text(
-                        Text {
-                            content: data.badge.into(),
-                            bounds: Size::new(badge_rect.width, badge_rect.height),
-                            size: renderer.default_size() * 0.58,
-                            line_height: LineHeight::default(),
-                            font: renderer.default_font(),
-                            horizontal_alignment: Horizontal::Center,
-                            vertical_alignment: Vertical::Center,
-                            shaping: Shaping::Advanced,
-                            wrapping: Wrapping::None,
-                        },
-                        Point::new(badge_rect.center_x(), badge_rect.center_y()),
-                        data.badge_color,
-                        card_rect,
-                    );
-
-                    // Top-right READ pill badge for completed chapters
-                    if data.is_completed {
-                        let read_rect = Rectangle::new(
-                            Point::new(card_rect.x + card_rect.width - 62.0, card_rect.y + 8.0),
-                            Size::new(54.0, 20.0),
-                        );
-                        renderer.fill_quad(
-                            Quad {
-                                bounds: read_rect,
-                                border: Border {
-                                    color: Color::from_rgba(0.29, 0.87, 0.50, 0.55),
-                                    width: 1.0,
-                                    radius: 5.0.into(),
-                                },
-                                shadow: Shadow::default(),
-                            },
-                            Background::Color(Color::from_rgba(0.05, 0.16, 0.10, 0.88)),
-                        );
+                        // Title row (RTL/Arabic-safe)
                         renderer.fill_text(
                             Text {
-                                content: "✓ READ".into(),
-                                bounds: Size::new(read_rect.width, read_rect.height),
-                                size: renderer.default_size() * 0.58,
+                                content: data.title,
+                                bounds: Size::new(footer_rect.width - 16.0, 20.0),
+                                size: renderer.default_size() * 0.78,
                                 line_height: LineHeight::default(),
                                 font: renderer.default_font(),
-                                horizontal_alignment: Horizontal::Center,
+                                horizontal_alignment: Horizontal::Right,
                                 vertical_alignment: Vertical::Center,
                                 shaping: Shaping::Advanced,
                                 wrapping: Wrapping::None,
                             },
-                            Point::new(read_rect.center_x(), read_rect.center_y()),
-                            Color::from_rgb8(74, 222, 128),
-                            card_rect,
-                        );
-                    } else if data.is_active {
-                        let cur_rect = Rectangle::new(
-                            Point::new(card_rect.x + card_rect.width - 64.0, card_rect.y + 8.0),
-                            Size::new(56.0, 20.0),
-                        );
-                        renderer.fill_quad(
-                            Quad {
-                                bounds: cur_rect,
-                                border: Border {
-                                    color: Color { a: 0.75, ..self.accent_color },
-                                    width: 1.0,
-                                    radius: 5.0.into(),
-                                },
-                                shadow: Shadow::default(),
+                            Point::new(footer_rect.x + footer_rect.width - 8.0, footer_rect.y + 14.0),
+                            if data.is_completed {
+                                self.text_muted
+                            } else {
+                                self.text_primary
                             },
-                            Background::Color(Color::from_rgba(0.08, 0.06, 0.14, 0.90)),
+                            clipped_footer,
                         );
+
+                        // Meta row: format badge on left, page/status on right
                         renderer.fill_text(
                             Text {
-                                content: "ACTIVE".into(),
-                                bounds: Size::new(cur_rect.width, cur_rect.height),
-                                size: renderer.default_size() * 0.54,
-                                line_height: LineHeight::default(),
-                                font: renderer.default_font(),
-                                horizontal_alignment: Horizontal::Center,
-                                vertical_alignment: Vertical::Center,
-                                shaping: Shaping::Advanced,
-                                wrapping: Wrapping::None,
-                            },
-                            Point::new(cur_rect.center_x(), cur_rect.center_y()),
-                            Color::WHITE,
-                            card_rect,
-                        );
-                    }
-
-                    // Bottom title & progress subtext
-                    let progress_bar_h = if data.progress_ratio.is_some() || data.is_completed {
-                        5.0
-                    } else {
-                        0.0
-                    };
-                    let title_y = if data.progress_label.is_empty() {
-                        card_rect.y + card_rect.height - 20.0 - progress_bar_h
-                    } else {
-                        card_rect.y + card_rect.height - 32.0 - progress_bar_h
-                    };
-                    renderer.fill_text(
-                        Text {
-                            content: data.title,
-                            bounds: Size::new(card_rect.width - 20.0, 22.0),
-                            size: renderer.default_size() * 0.80,
-                            line_height: LineHeight::default(),
-                            font: renderer.default_font(),
-                            horizontal_alignment: Horizontal::Right,
-                            vertical_alignment: Vertical::Center,
-                            shaping: Shaping::Advanced,
-                            wrapping: Wrapping::None,
-                        },
-                        Point::new(card_rect.x + card_rect.width - 10.0, title_y),
-                        if data.is_completed {
-                            Color::from_rgba(0.86, 0.88, 0.92, 0.82)
-                        } else {
-                            Color::WHITE
-                        },
-                        card_rect,
-                    );
-
-                    if !data.progress_label.is_empty() {
-                        renderer.fill_text(
-                            Text {
-                                content: data.progress_label,
-                                bounds: Size::new(card_rect.width - 20.0, 16.0),
-                                size: renderer.default_size() * 0.64,
+                                content: data.badge.into(),
+                                bounds: Size::new(60.0, 16.0),
+                                size: renderer.default_size() * 0.60,
                                 line_height: LineHeight::default(),
                                 font: renderer.default_font(),
                                 horizontal_alignment: Horizontal::Left,
@@ -676,61 +758,44 @@ where
                                 shaping: Shaping::Advanced,
                                 wrapping: Wrapping::None,
                             },
-                            Point::new(
-                                card_rect.x + 10.0,
-                                card_rect.y + card_rect.height - 14.0 - progress_bar_h,
-                            ),
+                            Point::new(footer_rect.x + 8.0, footer_rect.y + 33.0),
+                            data.badge_color,
+                            clipped_footer,
+                        );
+
+                        let right_meta = if !data.progress_label.is_empty() {
+                            data.progress_label
+                        } else {
+                            data.chapter_badge
+                        };
+                        renderer.fill_text(
+                            Text {
+                                content: right_meta,
+                                bounds: Size::new(footer_rect.width - 70.0, 16.0),
+                                size: renderer.default_size() * 0.62,
+                                line_height: LineHeight::default(),
+                                font: renderer.default_font(),
+                                horizontal_alignment: Horizontal::Right,
+                                vertical_alignment: Vertical::Center,
+                                shaping: Shaping::Advanced,
+                                wrapping: Wrapping::None,
+                            },
+                            Point::new(footer_rect.x + footer_rect.width - 8.0, footer_rect.y + 33.0),
                             if data.is_completed {
                                 Color::from_rgb8(74, 222, 128)
                             } else {
-                                Color::from_rgb8(210, 218, 232)
+                                self.text_muted
                             },
-                            card_rect,
+                            clipped_footer,
                         );
-                    }
+                    });
+                }
 
-                    // Bottom full-width progress bar on active/in-progress/completed chapters
-                    if progress_bar_h > 0.0 {
-                        let ratio = if data.is_completed {
-                            1.0
-                        } else {
-                            data.progress_ratio.unwrap_or(0.0).clamp(0.0, 1.0)
-                        };
-                        let bar_y = card_rect.y + card_rect.height - progress_bar_h;
-                        renderer.fill_quad(
-                            Quad {
-                                bounds: Rectangle::new(
-                                    Point::new(card_rect.x, bar_y),
-                                    Size::new(card_rect.width, progress_bar_h),
-                                ),
-                                border: Border::default(),
-                                shadow: Shadow::default(),
-                            },
-                            Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16)),
-                        );
-                        renderer.fill_quad(
-                            Quad {
-                                bounds: Rectangle::new(
-                                    Point::new(card_rect.x, bar_y),
-                                    Size::new((card_rect.width * ratio).max(4.0), progress_bar_h),
-                                ),
-                                border: Border::default(),
-                                shadow: Shadow::default(),
-                            },
-                            Background::Color(if data.is_completed {
-                                Color::from_rgb8(74, 222, 128)
-                            } else {
-                                self.accent_color
-                            }),
-                        );
-                    }
-                });
-
-                // Crisp outer border ring (active accent / hover highlight / subtle frame)
+                // Layer 4: Outer crisp border ring (active accent / hover highlight / subtle frame)
                 let (border_col, border_w) = if data.is_active {
                     (self.accent_color, 2.5)
                 } else if hovered {
-                    (Color::from_rgba(1.0, 1.0, 1.0, 0.65), 1.5)
+                    (Color::from_rgba(1.0, 1.0, 1.0, 0.72), 1.5)
                 } else {
                     (self.border_color, 1.0)
                 };
@@ -740,7 +805,7 @@ where
                         border: Border {
                             color: border_col,
                             width: border_w,
-                            radius: 11.0.into(),
+                            radius: 10.0.into(),
                         },
                         shadow: Shadow::default(),
                     },
@@ -789,7 +854,7 @@ mod tests {
     fn metrics_fill_width_with_fixed_card_height_and_accurate_visibility() {
         let m = LibraryGridMetrics::compute(1600.0, 800.0, 104);
         assert!(m.cols >= 6);
-        assert_eq!(m.card_h, (m.card_w * CARD_ASPECT_H_OVER_W).round());
+        assert_eq!(m.card_h, m.cover_h + CARD_FOOTER_H);
         assert!(m.max_scroll() > 0.0);
 
         let top_vis = m.visible_item_range(0.0).unwrap();

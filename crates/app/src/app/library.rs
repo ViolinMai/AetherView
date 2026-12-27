@@ -6,7 +6,9 @@ use super::AetherApp;
 use crate::theme::HEADER_HEIGHT;
 use crate::widgets::library_grid::LibraryGridMetrics;
 use aether_archive::CbzDocument;
-use aether_core::{natural_cmp, AppConfig, AppMode, LibraryTracker};
+use aether_core::{
+    extract_chapter_badge, natural_cmp, smart_chapter_cmp, AppConfig, AppMode, LibraryTracker,
+};
 use aether_image::{FormatRegistry, ImageCacheSystem, ImageEngine};
 use aether_pdf::PdfDocumentHandle;
 use bytes::Bytes;
@@ -75,6 +77,7 @@ pub fn scan_library_entries(
 
         entries.push(LibraryEntry {
             chapter_key: LibraryTracker::chapter_key(&path),
+            chapter_badge: String::new(),
             path,
             title,
             kind,
@@ -84,7 +87,10 @@ pub fn scan_library_entries(
         });
     }
 
-    entries.sort_by(|a, b| natural_cmp(&a.title, &b.title));
+    entries.sort_by(|a, b| smart_chapter_cmp(&a.title, &b.title));
+    for (idx, entry) in entries.iter_mut().enumerate() {
+        entry.chapter_badge = extract_chapter_badge(&entry.title, idx + 1);
+    }
     entries
 }
 
@@ -312,6 +318,124 @@ impl AetherApp {
         }
     }
 
+    pub fn save_current_doc_zoom(&mut self, save_now: bool) {
+        if !matches!(self.content_type, ActiveContentType::Pdf | ActiveContentType::Cbz) {
+            return;
+        }
+        let z = self.doc_zoom.clamp(0.35, 4.5);
+        if let Some(root) = self.library_root.clone() {
+            if self.tracker.is_folder_tracked(&root) {
+                self.tracker.set_folder_zoom(&root, z);
+                if save_now || self.last_zoom_save.elapsed().as_secs_f32() >= 0.6 {
+                    let _ = self.tracker.save();
+                }
+            }
+            self.config.save_zoom(&root, z);
+        } else if let Some(pdf) = &self.pdf_doc {
+            self.config.save_zoom(&pdf.path, z);
+        } else if let Some(cbz) = &self.cbz_doc {
+            self.config.save_zoom(&cbz.archive_path, z);
+        }
+        if save_now || self.last_zoom_save.elapsed().as_secs_f32() >= 0.6 {
+            let _ = self.config.save();
+            self.last_zoom_save = Instant::now();
+        }
+    }
+
+    pub fn restore_doc_zoom_for(&self, doc_path: &Path) -> f32 {
+        if let Some(root) = &self.library_root {
+            if let Some(z) = self.tracker.get_folder_zoom(root) {
+                return z;
+            }
+            if let Some(z) = self.config.get_zoom(root) {
+                return z;
+            }
+        }
+        self.config.get_zoom(doc_path).unwrap_or(1.0)
+    }
+
+    pub fn go_home(&mut self) -> Task<Message> {
+        if matches!(self.content_type, ActiveContentType::Pdf | ActiveContentType::Cbz) {
+            self.save_current_doc_zoom(true);
+            self.record_current_reading_progress(false, true);
+        } else if self.content_type == ActiveContentType::Image {
+            self.record_current_reading_progress(false, true);
+        }
+        self.reset_document_view_state();
+        self.pdf_doc = None;
+        self.cbz_doc = None;
+        self.active_surface = None;
+        self.base_surface = None;
+        self.ocr_result = None;
+        self.selected_ocr_words.clear();
+        self.library_root = None;
+        self.library_items.clear();
+        self.current_library_index = None;
+        self.last_reading_session = None;
+        self.content_type = ActiveContentType::None;
+        self.mode = AppMode::ImageViewer;
+        self.config.show_sidebar = false;
+        self.config.show_info_panel = false;
+        self.top_bar_target = 1.0;
+        self.top_bar_anim = 1.0;
+        self.page_jump_editing = false;
+        self.schedule_home_tracked_covers()
+    }
+
+    /// Loads cover thumbnails for every tracked manga/folder displayed on the Home screen.
+    pub fn schedule_home_tracked_covers(&mut self) -> Task<Message> {
+        let tracked = self.tracker.tracked_folders_sorted();
+        let mut tasks = Vec::new();
+        for folder in tracked {
+            let folder_key = folder.folder_path.clone();
+            if self.home_series_covers.contains_key(&folder_key)
+                || !self.home_inflight_covers.insert(folder_key.clone())
+            {
+                continue;
+            }
+            let dir = PathBuf::from(&folder.folder_path);
+            let preferred_key = folder.last_chapter_key.clone();
+            let cfg = self.config.clone();
+            let trk = self.tracker.clone();
+            let sem = self.library_cover_semaphore.clone();
+            let img_eng = self.image_engine.clone();
+
+            tasks.push(Task::perform(
+                async move {
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return (folder_key, None);
+                    };
+                    let res = tokio::task::spawn_blocking(move || {
+                        let entries = scan_library_entries(&dir, &cfg, &trk);
+                        let chosen = preferred_key
+                            .as_deref()
+                            .and_then(|k| entries.iter().find(|e| e.chapter_key == k))
+                            .or_else(|| entries.first())?;
+                        decode_library_cover_cached(&chosen.path, chosen.kind, &img_eng)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    (folder_key, res)
+                },
+                |(folder_key, opt)| match opt {
+                    Some((width, height, rgba)) => Message::HomeSeriesCoverReady {
+                        folder_key,
+                        width,
+                        height,
+                        rgba,
+                    },
+                    None => Message::HomeSeriesCoverFailed(folder_key),
+                },
+            ));
+        }
+        if tasks.is_empty() {
+            Task::none()
+        } else {
+            Task::batch(tasks)
+        }
+    }
+
     pub fn discover_sibling_chapters(&mut self, active_path: &Path) {
         let Some(parent) = active_path.parent() else {
             return;
@@ -322,6 +446,9 @@ impl AetherApp {
             self.library_items.clear();
             self.current_library_index = None;
             return;
+        }
+        if self.tracker.is_folder_tracked(parent) {
+            self.tracker.set_folder_total_chapters(parent, entries.len());
         }
         self.current_library_index = entries.iter().position(|e| e.path == active_path);
         self.library_root = Some(parent.to_path_buf());
@@ -342,6 +469,10 @@ impl AetherApp {
         self.active_surface = None;
         self.base_surface = None;
         self.library_root = Some(dir.to_path_buf());
+        if self.tracker.is_folder_tracked(dir) {
+            self.tracker.set_folder_total_chapters(dir, items.len());
+            let _ = self.tracker.save();
+        }
         self.library_items = items;
         self.current_library_index = None;
         self.last_reading_session = None;
@@ -449,7 +580,8 @@ impl AetherApp {
 
     pub fn return_to_library(&mut self) -> Task<Message> {
         if let Some(_root) = self.library_root.clone() {
-            // Capture exact reading session BEFORE clearing document/image state so Back/Resume works!
+            // Capture exact reading session & zoom BEFORE clearing document/image state so Back/Resume works!
+            self.save_current_doc_zoom(true);
             self.record_current_reading_progress(false, true);
             self.last_reading_session = match self.content_type {
                 ActiveContentType::Pdf => self.pdf_doc.as_ref().map(|pdf| LastReadingSession {

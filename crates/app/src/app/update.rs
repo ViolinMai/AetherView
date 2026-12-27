@@ -42,13 +42,60 @@ impl AetherApp {
             Message::DirectorySelected(Some(dir)) => self.open_directory(&dir),
 
             // Unified Folder Library & Chapter Navigation
+            Message::GoHome => self.go_home(),
+            Message::OpenTrackedSeries {
+                folder_path,
+                resume_directly,
+            } => {
+                if !folder_path.is_dir() {
+                    self.error_banner = Some(format!("Folder not found: {}", folder_path.display()));
+                    return Task::none();
+                }
+                let open_task = self.open_library_folder(&folder_path);
+                if resume_directly {
+                    let resume_task = self.resume_reading();
+                    return Task::batch(vec![open_task, resume_task]);
+                }
+                open_task
+            }
+            Message::UntrackFolderPath(folder_path) => {
+                let key = aether_core::LibraryTracker::canonical_folder_key(&folder_path);
+                if self.tracker.is_folder_tracked(&folder_path) {
+                    self.tracker.toggle_track_folder(&folder_path);
+                    let _ = self.tracker.save();
+                }
+                self.home_series_covers.remove(&key);
+                self.home_inflight_covers.remove(&key);
+                Task::none()
+            }
+            Message::HomeSeriesCoverReady {
+                folder_key,
+                width,
+                height,
+                rgba,
+            } => {
+                self.home_inflight_covers.remove(&folder_key);
+                let handle = iced::widget::image::Handle::from_rgba(width, height, rgba);
+                self.home_series_covers
+                    .insert(folder_key, (width, height, handle));
+                Task::none()
+            }
+            Message::HomeSeriesCoverFailed(folder_key) => {
+                self.home_inflight_covers.remove(&folder_key);
+                Task::none()
+            }
             Message::ReturnToLibrary => self.return_to_library(),
             Message::ResumeReading => self.resume_reading(),
             Message::ToggleTrackCurrentFolder => {
                 if let Some(root) = self.library_root.clone() {
                     let tracked = self.tracker.toggle_track_folder(&root);
                     if tracked {
+                        self.tracker.set_folder_total_chapters(&root, self.library_items.len());
+                        if matches!(self.content_type, ActiveContentType::Pdf | ActiveContentType::Cbz) {
+                            self.tracker.set_folder_zoom(&root, self.doc_zoom);
+                        }
                         self.record_current_reading_progress(false, true);
+                        let _ = self.tracker.save();
                         self.status_message = "Series tracking enabled ★".into();
                     } else {
                         self.library_filter_mode = super::messages::LibraryFilterMode::All;
@@ -132,7 +179,8 @@ impl AetherApp {
             Message::NextChapter => {
                 if let Some(cur) = self.current_library_index {
                     if cur + 1 < self.library_items.len() {
-                        // Mark finished chapter as READ when advancing to the next chapter.
+                        // Persist zoom & mark finished chapter as READ when advancing.
+                        self.save_current_doc_zoom(true);
                         self.record_current_reading_progress(true, true);
                         return self.open_library_index(cur + 1);
                     }
@@ -142,6 +190,7 @@ impl AetherApp {
             Message::PrevChapter => {
                 if let Some(cur) = self.current_library_index {
                     if cur > 0 {
+                        self.save_current_doc_zoom(true);
                         return self.open_library_index(cur - 1);
                     }
                 }
@@ -631,7 +680,9 @@ impl AetherApp {
                         1.0
                     };
                     let factor = target / self.doc_zoom.max(0.1);
-                    return self.handle_doc_zoom_at(factor, 0.0, vp_h * 0.5, vp_w, vp_h);
+                    let t = self.handle_doc_zoom_at(factor, 0.0, vp_h * 0.5, vp_w, vp_h);
+                    self.save_current_doc_zoom(true);
+                    return t;
                 }
                 if self.zoom_mode == ZoomMode::FitWindow {
                     self.zoom_mode = ZoomMode::ActualSize;
@@ -1437,6 +1488,7 @@ impl AetherApp {
                     self.sidebar_tab = SidebarTab::Pages;
                     self.active_surface = None;
                     self.base_surface = None;
+                    self.doc_zoom = self.restore_doc_zoom_for(&path);
                     self.top_bar_target = 0.0;
                     self.top_bar_anim = 0.0;
                     return self.jump_doc_to_page(start_page);
@@ -1475,6 +1527,7 @@ impl AetherApp {
                     self.sidebar_tab = SidebarTab::Pages;
                     self.active_surface = None;
                     self.base_surface = None;
+                    self.doc_zoom = self.restore_doc_zoom_for(&path);
                     self.top_bar_target = 0.0;
                     self.top_bar_anim = 0.0;
                     return self.jump_doc_to_page(start_page);

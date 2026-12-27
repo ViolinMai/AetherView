@@ -53,6 +53,7 @@ pub struct LastReadingSession {
 pub struct LibraryEntry {
     pub path: PathBuf,
     pub chapter_key: String,
+    pub chapter_badge: String,
     pub title: String,
     pub kind: LibraryItemKind,
     pub saved_page: Option<usize>,
@@ -108,6 +109,19 @@ pub enum Message {
     DirectorySelected(Option<PathBuf>),
 
     // Folder Library & Chapter Navigation (CBZ / PDF / Image Folders)
+    GoHome,
+    OpenTrackedSeries {
+        folder_path: PathBuf,
+        resume_directly: bool,
+    },
+    UntrackFolderPath(PathBuf),
+    HomeSeriesCoverReady {
+        folder_key: String,
+        width: u32,
+        height: u32,
+        rgba: Bytes,
+    },
+    HomeSeriesCoverFailed(String),
     ReturnToLibrary,
     ResumeReading,
     ToggleTrackCurrentFolder,

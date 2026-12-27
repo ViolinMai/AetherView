@@ -231,6 +231,7 @@ impl AetherApp {
             card_bg_color: p.bg_sidebar,
             border_color: p.border,
             accent_color: p.accent,
+            text_primary: p.text_primary,
             text_muted: p.text_muted,
             card_for: Box::new(move |pos: usize| {
                 let entry_idx = filtered_indices[pos];
@@ -260,6 +261,7 @@ impl AetherApp {
                 };
                 LibraryCardData {
                     entry_index: entry_idx,
+                    chapter_badge: entry.chapter_badge.clone(),
                     title: entry.title.clone(),
                     badge: entry.kind.badge(),
                     badge_color,
