@@ -1,0 +1,39 @@
+[package]
+edition = "2024"
+rust-version = "1.85.0"
+name = "smithay-clipboard"
+version = "0.7.3"
+authors = [
+    "Kirill Chibisov <contact@kchibisov.com>",
+    "Elinor Berger <elinor@safaradeg.net>",
+]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Provides access to the wayland clipboard and native DnD file drops for client applications."
+license = "MIT"
+
+[features]
+default = ["dlopen"]
+dlopen = ["wayland-backend/dlopen"]
+
+[lib]
+name = "smithay_clipboard"
+path = "src/lib.rs"
+
+[dependencies.libc]
+version = "0.2.149"
+
+[dependencies.sctk]
+version = "0.20.0"
+features = ["calloop"]
+default-features = false
+package = "smithay-client-toolkit"
+
+[dependencies.wayland-backend]
+version = "0.3.5"
+features = ["client_system"]
+default-features = false

@@ -5,7 +5,13 @@ edition.workspace = true
 
 [dependencies]
 aether-core.workspace = true
+bytes.workspace = true
 lopdf.workspace = true
 image.workspace = true
+lru.workspace = true
 parking_lot.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
+
+[build-dependencies]
+cc.workspace = true

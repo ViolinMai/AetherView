@@ -1,4 +1,5 @@
 use aether_core::DecodedFrame;
+use bytes::Bytes;
 use iced::widget::image::Handle as ImageHandle;
 use lru::LruCache;
 use parking_lot::Mutex;
@@ -23,8 +24,8 @@ pub struct CachedGpuSurface {
     pub vram_bytes: usize,
 }
 
-/// Manages GPU-backed image handles so the same decoded frame is never re-uploaded on every frame.
-/// Implements strict VRAM budget tracking with LRU eviction.
+/// Manages GPU-backed image handles with zero-copy `Bytes` handoff so the same decoded frame
+/// is never re-uploaded on every frame. Implements strict VRAM budget tracking with LRU eviction.
 pub struct GpuResourceManager {
     cache: Mutex<LruCache<GpuTextureKey, CachedGpuSurface>>,
     current_vram_bytes: Mutex<usize>,
@@ -41,11 +42,21 @@ impl GpuResourceManager {
         }
     }
 
-    pub fn get_or_upload(
-        &self,
-        frame: &DecodedFrame,
-        edit_revision: u64,
-    ) -> CachedGpuSurface {
+    /// Zero-copy helper for creating a GPU-backed `CachedGpuSurface` directly from an RGBA `Bytes` buffer.
+    pub fn from_rgba_bytes(width: u32, height: u32, rgba: Bytes) -> CachedGpuSurface {
+        let vram_bytes = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        let handle = ImageHandle::from_rgba(width, height, rgba);
+        CachedGpuSurface {
+            handle,
+            width,
+            height,
+            vram_bytes,
+        }
+    }
+
+    pub fn get_or_upload(&self, frame: &DecodedFrame, edit_revision: u64) -> CachedGpuSurface {
         let key = GpuTextureKey {
             path: frame.metadata.path.clone(),
             width: frame.width,
@@ -67,11 +78,8 @@ impl GpuResourceManager {
 
         self.evict_until_fits(vram_bytes);
 
-        let handle = ImageHandle::from_rgba(
-            frame.width,
-            frame.height,
-            frame.rgba_pixels.as_ref().clone(),
-        );
+        // O(1) zero-copy Bytes clone into Iced's GPU texture upload queue!
+        let handle = ImageHandle::from_rgba(frame.width, frame.height, frame.rgba_pixels.clone());
 
         let surface = CachedGpuSurface {
             handle,
@@ -100,6 +108,30 @@ impl GpuResourceManager {
             .collect();
 
         for key in keys_to_remove {
+            if let Some(removed) = cache.pop(&key) {
+                *used = used.saturating_sub(removed.vram_bytes);
+            }
+        }
+    }
+
+    /// Drops all cached document textures outside a specific path prefix or clears everything.
+    pub fn clear_document_textures(&self) {
+        let mut cache = self.cache.lock();
+        let mut used = self.current_vram_bytes.lock();
+        cache.clear();
+        *used = 0;
+    }
+
+    /// Retains only cached textures whose `edit_revision` satisfies the predicate.
+    pub fn retain_revisions(&self, mut keep: impl FnMut(u64) -> bool) {
+        let mut cache = self.cache.lock();
+        let mut used = self.current_vram_bytes.lock();
+        let remove_keys: Vec<GpuTextureKey> = cache
+            .iter()
+            .filter(|(k, _)| !keep(k.edit_revision))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in remove_keys {
             if let Some(removed) = cache.pop(&key) {
                 *used = used.saturating_sub(removed.vram_bytes);
             }

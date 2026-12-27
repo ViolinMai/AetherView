@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 aether-core.workspace = true
+bytes.workspace = true
 image.workspace = true
 resvg.workspace = true
 kamadak-exif.workspace = true

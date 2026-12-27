@@ -1,7 +1,6 @@
 # Rust build artifacts
 target/
 **/*.rs.bk
-Cargo.lock
 
 # IDE & Editor folders
 .idea/
@@ -9,14 +8,23 @@ Cargo.lock
 *.swp
 *.swo
 
-# Temporary runtime dumps and caches
+# Temporary files, backups, and patch leftovers
+.project_backup/
 *.dump
-full_project_dump.txt
+*.bak
+*.orig
+*.rej
 patch.txt
+*.patch
+full_project_dump.txt
+update*.py
 .aetherview_cache/
 *.png.tmp
 *.ppm
+*.log
 
 # OS / Environment
 .env
+.env.*
 .DS_Store
+Thumbs.db

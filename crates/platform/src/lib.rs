@@ -40,11 +40,26 @@ impl PlatformDiagnostics {
             GpuBackendPreference::FallbackSoftware => "Software Fallback".to_string(),
         };
 
+        let has_libmupdf = std::path::Path::new("/usr/lib/libmupdf.so").exists()
+            || std::path::Path::new("/usr/lib64/libmupdf.so").exists()
+            || std::path::Path::new("/usr/lib/x86_64-linux-gnu/libmupdf.so").exists()
+            || std::path::Path::new("/usr/include/mupdf/fitz.h").exists();
+
         let tools = vec![
+            ToolCheck {
+                name: "libmupdf (Native C FFI)".into(),
+                available: has_libmupdf,
+                version_or_note: if has_libmupdf {
+                    "Installed — Zero-overhead in-process MuPDF rendering active".into()
+                } else {
+                    "Missing — Using mutool/pdftoppm subprocess fallback".into()
+                },
+                arch_install_hint: "sudo pacman -S libmupdf pkgconf gcc".into(),
+            },
             Self::probe_binary(
                 "mutool",
                 &["-v"],
-                "Ultra-fast MuPDF C rendering engine (Primary PDF Rasterizer)",
+                "CLI MuPDF rendering engine (Fallback PDF Rasterizer)",
                 "sudo pacman -S mupdf-tools",
             ),
             Self::probe_binary(
@@ -287,4 +302,33 @@ pub async fn save_file_dialog(default_name: String, extensions: Vec<&'static str
         .save_file()
         .await?;
     Some(handle.path().to_path_buf())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaylandDndEvent {
+    Entered,
+    Left,
+    Dropped(Vec<PathBuf>),
+}
+
+/// Subscribes to native Wayland `wl_data_device` drag-and-drop events via our patched
+/// `smithay-clipboard` backend. Zero polling, zero side effects on clipboard behavior.
+#[cfg(target_os = "linux")]
+pub fn subscribe_wayland_dnd() -> tokio::sync::mpsc::UnboundedReceiver<WaylandDndEvent> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    smithay_clipboard::register_dnd_listener(move |event| {
+        let mapped = match event {
+            smithay_clipboard::DndEvent::Entered => WaylandDndEvent::Entered,
+            smithay_clipboard::DndEvent::Left => WaylandDndEvent::Left,
+            smithay_clipboard::DndEvent::Dropped(paths) => WaylandDndEvent::Dropped(paths),
+        };
+        let _ = tx.send(mapped);
+    });
+    rx
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn subscribe_wayland_dnd() -> tokio::sync::mpsc::UnboundedReceiver<WaylandDndEvent> {
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    rx
 }

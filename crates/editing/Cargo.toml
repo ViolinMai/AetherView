@@ -5,5 +5,7 @@ edition.workspace = true
 
 [dependencies]
 aether-core.workspace = true
+bytes.workspace = true
 image.workspace = true
+rayon.workspace = true
 serde.workspace = true

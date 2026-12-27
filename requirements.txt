@@ -1,26 +1,57 @@
-# AetherView — System Requirements & Tool Dependencies (Arch Linux)
-# Install all required native dependencies using pacman:
+# AetherView — System Requirements & Native Dependencies
+# Primary Target: Arch Linux (Wayland / Hyprland + Vulkan GPU)
 
-# Core rendering & Wayland
-# - vulkan-driver (vulkan-radeon, nvidia-utils, or vulkan-intel)
+# ==============================================================================
+# Core GPU Rendering & Wayland Integration
+# ==============================================================================
+# - vulkan-driver (install one: vulkan-radeon, nvidia-utils, or vulkan-intel)
 # - wayland
 # - xdg-desktop-portal
-# - xdg-desktop-portal-hyprland (for Hyprland environments)
+# - xdg-desktop-portal-hyprland (for Hyprland desktops)
 
-# PDF Processing & High-Speed Engines
-# - mupdf-tools (provides `mutool` for ultra-fast C PPM rendering)
-# - poppler (provides `pdftoppm` and `pdfinfo`)
-# - qpdf (structural C++ PDF page manipulation & reordering)
+# ==============================================================================
+# Build-Time Native Compilation (PDF C FFI Shim)
+# ==============================================================================
+# - gcc
+# - pkgconf (pkg-config)
+# - libmupdf (provides /usr/lib/libmupdf.so & /usr/include/mupdf/fitz.h)
 
-# OCR Engine & Language Models
+# ==============================================================================
+# PDF Processing Fallbacks & Structural Editing
+# ==============================================================================
+# - qpdf (fast lossless structural PDF page reordering & deletion)
+# - poppler (optional fallback: pdftoppm & pdfinfo)
+# - mupdf-tools (optional CLI fallback: mutool)
+
+# ==============================================================================
+# OCR Engine & Language Packs
+# ==============================================================================
 # - tesseract (LSTM neural OCR engine)
 # - tesseract-data-ara (Arabic language model)
 # - tesseract-data-eng (English language model)
 
-# Recommended Fonts for Arabic & UI
+# ==============================================================================
+# Recommended Fonts (Arabic RTL Shaping & UI Fallback)
+# ==============================================================================
 # - noto-fonts
 # - noto-fonts-extra
 # - ttf-dejavu
 
-# Single-line installation command:
-# sudo pacman -S --needed mupdf-tools poppler qpdf tesseract tesseract-data-ara tesseract-data-eng noto-fonts noto-fonts-extra ttf-dejavu
+# ==============================================================================
+# Single-line Installation (Arch Linux)
+# ==============================================================================
+# sudo pacman -S --needed gcc pkgconf libmupdf mupdf-tools poppler qpdf \
+#   tesseract tesseract-data-ara tesseract-data-eng \
+#   noto-fonts noto-fonts-extra ttf-dejavu \
+#   wayland xdg-desktop-portal xdg-desktop-portal-hyprland
+
+# Note for Debian/Ubuntu:
+# sudo apt install build-essential pkg-config libmupdf-dev mupdf-tools \
+#   poppler-utils qpdf tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng \
+#   fonts-noto-core fonts-dejavu libwayland-dev xdg-desktop-portal
+
+# Note for Fedora:
+# sudo dnf install gcc pkgconf-pkg-config mupdf-devel mupdf \
+#   poppler-utils qpdf tesseract tesseract-langpack-ara tesseract-langpack-eng \
+#   google-noto-sans-fonts google-noto-sans-arabic-fonts dejavu-sans-fonts \
+#   wayland-devel xdg-desktop-portal

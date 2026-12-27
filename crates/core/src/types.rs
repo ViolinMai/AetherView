@@ -1,6 +1,6 @@
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppMode {
@@ -83,7 +83,7 @@ pub struct ImageMetadata {
 pub struct DecodedFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba_pixels: Arc<Vec<u8>>,
+    pub rgba_pixels: Bytes,
     pub metadata: ImageMetadata,
     pub is_preview: bool,
 }

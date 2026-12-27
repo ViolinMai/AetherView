@@ -12,6 +12,36 @@ pub enum ThemeMode {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiThemePreset {
+    #[default]
+    Midnight,
+    Obsidian,
+    Graphite,
+    Nord,
+    Light,
+}
+
+impl UiThemePreset {
+    pub const ALL: [Self; 5] = [
+        Self::Midnight,
+        Self::Obsidian,
+        Self::Graphite,
+        Self::Nord,
+        Self::Light,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Midnight => "Midnight",
+            Self::Obsidian => "Obsidian",
+            Self::Graphite => "Graphite",
+            Self::Nord => "Nord",
+            Self::Light => "Light",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoomMode {
     FitWindow,
@@ -54,8 +84,11 @@ impl std::fmt::Display for OcrLanguageMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub theme: ThemeMode,
+    pub ui_theme: UiThemePreset,
+    pub accent_rgb: [u8; 3],
     pub default_zoom_mode: ZoomMode,
     pub default_cbz_direction: ReadingDirection,
     pub two_page_spread: bool,
@@ -86,6 +119,8 @@ impl Default for AppConfig {
 
         Self {
             theme: ThemeMode::Dark,
+            ui_theme: UiThemePreset::Midnight,
+            accent_rgb: [139, 92, 246],
             default_zoom_mode: ZoomMode::FitWindow,
             default_cbz_direction: ReadingDirection::RightToLeft,
             two_page_spread: false,

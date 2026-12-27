@@ -4,6 +4,7 @@ use iced::advanced::text::Renderer as TextRenderer;
 use iced::advanced::widget::{self, Widget};
 use iced::advanced::{Clipboard, Shell, Text};
 use iced::alignment::{Horizontal, Vertical};
+use iced::keyboard::{self, Modifiers};
 use iced::mouse::{self, Button, Cursor};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::{Background, Border, Color, Element, Event, Length, Point, Rectangle, Size};
@@ -13,16 +14,18 @@ struct ScrubState {
     is_dragging: bool,
     start_x: f32,
     start_value: u32,
+    shift_held: bool,
 }
 
-/// Adobe After Effects / Photoshop style scrubbable numeric widget:
-/// Hovering shows a `<->` resize cursor; dragging left/right smoothly scrubs the value in real time!
+/// Adobe-style scrubbable numeric input:
+/// Drag left/right to scrub smoothly (hold Shift for 0.25x fine precision).
 pub struct ScrubNumber<'a, Message> {
     label: &'a str,
     value: u32,
     min: u32,
     max: u32,
     step: f32,
+    suffix: &'a str,
     on_change: Box<dyn Fn(u32) -> Message + 'a>,
 }
 
@@ -39,9 +42,20 @@ impl<'a, Message> ScrubNumber<'a, Message> {
             value,
             min,
             max: max.max(min),
-            step: 2.0,
+            step: 1.5,
+            suffix: "px",
             on_change: Box::new(on_change),
         }
+    }
+
+    pub fn with_suffix(mut self, suffix: &'a str) -> Self {
+        self.suffix = suffix;
+        self
+    }
+
+    pub fn with_step(mut self, step: f32) -> Self {
+        self.step = step;
+        self
     }
 }
 
@@ -88,6 +102,9 @@ where
         let state = tree.state.downcast_mut::<ScrubState>();
 
         match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
+                state.shift_held = mods.contains(Modifiers::SHIFT);
+            }
             Event::Mouse(mouse::Event::ButtonPressed(Button::Left)) => {
                 if let Some(pos) = cursor.position_over(bounds) {
                     state.is_dragging = true;
@@ -98,7 +115,12 @@ where
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 if state.is_dragging {
-                    let dx = (position.x - state.start_x) * self.step;
+                    let effective_step = if state.shift_held {
+                        self.step * 0.25
+                    } else {
+                        self.step
+                    };
+                    let dx = (position.x - state.start_x) * effective_step;
                     let next_val = (state.start_value as i64 + dx.round() as i64)
                         .clamp(self.min as i64, self.max as i64)
                         as u32;
@@ -159,7 +181,7 @@ where
                     } else if hovered {
                         Color::from_rgb8(96, 165, 250)
                     } else {
-                        Color::from_rgb8(55, 65, 88)
+                        Color::from_rgb8(50, 56, 72)
                     },
                     width: if state.is_dragging { 1.5 } else { 1.0 },
                     radius: 5.0.into(),
@@ -167,18 +189,23 @@ where
                 shadow: Default::default(),
             },
             Background::Color(if state.is_dragging {
-                Color::from_rgb8(30, 48, 82)
+                Color::from_rgb8(26, 44, 78)
             } else {
-                Color::from_rgb8(20, 24, 34)
+                Color::from_rgb8(18, 20, 28)
             }),
         );
 
-        let display_str = format!("{}: {} px  <->", self.label, self.value);
+        let value_str = if self.suffix.is_empty() {
+            format!("{}", self.value)
+        } else {
+            format!("{} {}", self.value, self.suffix)
+        };
+
         renderer.fill_text(
             Text {
-                content: display_str,
-                bounds: Size::new(bounds.width - 12.0, bounds.height),
-                size: renderer.default_size() * 0.75,
+                content: self.label.to_string(),
+                bounds: Size::new(bounds.width * 0.45, bounds.height),
+                size: renderer.default_size() * 0.72,
                 line_height: LineHeight::default(),
                 font: renderer.default_font(),
                 horizontal_alignment: Horizontal::Left,
@@ -187,6 +214,23 @@ where
                 wrapping: Wrapping::None,
             },
             Point::new(bounds.x + 8.0, bounds.center_y()),
+            Color::from_rgb8(148, 163, 184),
+            *viewport,
+        );
+
+        renderer.fill_text(
+            Text {
+                content: value_str,
+                bounds: Size::new(bounds.width * 0.6, bounds.height),
+                size: renderer.default_size() * 0.74,
+                line_height: LineHeight::default(),
+                font: renderer.default_font(),
+                horizontal_alignment: Horizontal::Right,
+                vertical_alignment: Vertical::Center,
+                shaping: Shaping::Basic,
+                wrapping: Wrapping::None,
+            },
+            Point::new(bounds.x + bounds.width - 8.0, bounds.center_y()),
             if state.is_dragging {
                 Color::from_rgb8(147, 197, 253)
             } else {

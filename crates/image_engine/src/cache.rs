@@ -1,4 +1,5 @@
 use aether_core::DecodedFrame;
+use bytes::Bytes;
 use image::{ImageFormat, RgbaImage};
 use lru::LruCache;
 use parking_lot::Mutex;
@@ -6,12 +7,11 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 pub struct ImageCacheSystem {
     memory_full: Mutex<LruCache<String, DecodedFrame>>,
-    memory_thumbs: Mutex<LruCache<String, Arc<Vec<u8>>>>,
+    memory_thumbs: Mutex<LruCache<String, Bytes>>,
     current_ram_bytes: Mutex<usize>,
     max_ram_bytes: usize,
     disk_cache_dir: PathBuf,
@@ -75,7 +75,7 @@ impl ImageCacheSystem {
         &self,
         key: &str,
         thumb_size: u32,
-    ) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+    ) -> Option<(u32, u32, Bytes)> {
         let thumb_key = format!("{}_{}", key, thumb_size);
         let disk_path = self.disk_cache_dir.join(format!("{}.png", thumb_key));
 
@@ -83,7 +83,7 @@ impl ImageCacheSystem {
             if let Ok(img) = image::open(&disk_path) {
                 let rgba = img.to_rgba8();
                 let (w, h) = rgba.dimensions();
-                let raw = Arc::new(rgba.into_raw());
+                let raw = Bytes::from(rgba.into_raw());
                 self.memory_thumbs.lock().put(thumb_key, raw.clone());
                 return Some((w, h, raw));
             }

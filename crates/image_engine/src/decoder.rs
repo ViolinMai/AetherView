@@ -3,6 +3,7 @@ use crate::registry::{DetectedFormat, FormatRegistry};
 use aether_core::{
     AetherError, AetherResult, ColorSpaceInfo, DecodedFrame, ExifSummary, ImageMetadata,
 };
+use bytes::Bytes;
 use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader};
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read};
@@ -95,14 +96,14 @@ impl ImageEngine {
         let nw = ((w as f32 * scale) as u32).max(1);
         let nh = ((h as f32 * scale) as u32).max(1);
 
-        let src = image::RgbaImage::from_raw(w, h, full.rgba_pixels.as_ref().clone())
+        let src = image::RgbaImage::from_raw(w, h, full.rgba_pixels.to_vec())
             .ok_or_else(|| AetherError::DecodeError("Invalid RGBA buffer".into()))?;
         let resized = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
 
         Ok(DecodedFrame {
             width: nw,
             height: nh,
-            rgba_pixels: Arc::new(resized.into_raw()),
+            rgba_pixels: Bytes::from(resized.into_raw()),
             metadata: full.metadata,
             is_preview: true,
         })
@@ -218,7 +219,7 @@ impl ImageEngine {
         let frame = DecodedFrame {
             width,
             height,
-            rgba_pixels: Arc::new(rgba.into_raw()),
+            rgba_pixels: Bytes::from(rgba.into_raw()),
             metadata,
             is_preview: false,
         };
@@ -279,7 +280,7 @@ impl ImageEngine {
         Ok(DecodedFrame {
             width,
             height,
-            rgba_pixels: Arc::new(rgba.into_raw()),
+            rgba_pixels: Bytes::from(rgba.into_raw()),
             metadata,
             is_preview: false,
         })
@@ -329,7 +330,7 @@ impl ImageEngine {
         Ok(DecodedFrame {
             width,
             height,
-            rgba_pixels: Arc::new(pixmap.take()),
+            rgba_pixels: Bytes::from(pixmap.take()),
             metadata,
             is_preview: false,
         })
@@ -339,7 +340,7 @@ impl ImageEngine {
         &self,
         path: &Path,
         thumb_size: u32,
-    ) -> AetherResult<(u32, u32, Arc<Vec<u8>>)> {
+    ) -> AetherResult<(u32, u32, Bytes)> {
         let key = ImageCacheSystem::compute_file_key(path);
         if let Some(hit) = self.cache.get_or_load_disk_thumbnail(&key, thumb_size) {
             return Ok(hit);
@@ -349,14 +350,14 @@ impl ImageEngine {
         let src = image::RgbaImage::from_raw(
             decoded.width,
             decoded.height,
-            decoded.rgba_pixels.as_ref().clone(),
+            decoded.rgba_pixels.to_vec(),
         )
         .ok_or_else(|| AetherError::DecodeError("Failed to build thumbnail buffer".into()))?;
 
         let dyn_img = DynamicImage::ImageRgba8(src);
         let thumb = dyn_img.thumbnail(thumb_size, thumb_size).to_rgba8();
         let (tw, th) = thumb.dimensions();
-        let raw = Arc::new(thumb.into_raw());
+        let raw = Bytes::from(thumb.into_raw());
 
         self.cache
             .store_disk_thumbnail(&key, thumb_size, tw, th, &raw);

@@ -6,5 +6,7 @@ edition.workspace = true
 [dependencies]
 aether-core.workspace = true
 rfd.workspace = true
+smithay-clipboard.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 serde.workspace = true
