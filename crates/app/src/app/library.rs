@@ -43,15 +43,16 @@ pub fn scan_library_entries(
             continue;
         }
 
-        let (kind, title, sub_completed, sub_total) = if path.is_dir() {
+        let (kind, title, sub_completed, sub_total, folder_img_count, folder_img_bytes) = if path.is_dir() {
             let has_direct_imgs = folder_contains_supported_image(&path);
             let has_direct_docs = folder_contains_manga_entries(&path);
             let has_nested_dirs = folder_has_readable_subdirs(&path, 3);
             if has_direct_imgs && !has_direct_docs && !has_nested_dirs {
-                (LibraryItemKind::ImageFolder, file_name, 0, 0)
+                let (cnt, bytes) = count_folder_images_and_bytes(&path);
+                (LibraryItemKind::ImageFolder, file_name, 0, 0, cnt, bytes)
             } else if has_direct_docs || has_nested_dirs || has_direct_imgs {
                 let (sc, st, _, _) = recursive_folder_stats(&path, tracker, 4);
-                (LibraryItemKind::SubFolder, file_name, sc, st)
+                (LibraryItemKind::SubFolder, file_name, sc, st, 0, 0)
             } else {
                 continue;
             }
@@ -66,13 +67,13 @@ pub fn scan_library_entries(
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or(file_name);
-                (LibraryItemKind::Cbz, stem, 0, 0)
+                (LibraryItemKind::Cbz, stem, 0, 0, 0, 0)
             } else if ext == "pdf" {
                 let stem = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or(file_name);
-                (LibraryItemKind::Pdf, stem, 0, 0)
+                (LibraryItemKind::Pdf, stem, 0, 0, 0, 0)
             } else {
                 continue;
             }
@@ -81,7 +82,11 @@ pub fn scan_library_entries(
         };
 
         let file_meta = item.metadata().ok();
-        let file_size_bytes = file_meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let file_size_bytes = if kind == LibraryItemKind::ImageFolder && folder_img_bytes > 0 {
+            folder_img_bytes
+        } else {
+            file_meta.as_ref().map(|m| m.len()).unwrap_or(0)
+        };
         let newest_ts = file_meta
             .as_ref()
             .map(|m| {
@@ -110,7 +115,9 @@ pub fn scan_library_entries(
             let sp = ch_prog
                 .map(|c| c.page)
                 .or_else(|| config.get_bookmark(&path));
-            let tp = ch_prog.and_then(|c| (c.total_pages > 0).then_some(c.total_pages));
+            let tp = ch_prog
+                .and_then(|c| (c.total_pages > 0).then_some(c.total_pages))
+                .or_else(|| (kind == LibraryItemKind::ImageFolder && folder_img_count > 0).then_some(folder_img_count));
             let done = ch_prog.map(|c| c.completed).unwrap_or(false);
             let fresh = !done && newest_ts > 0 && now_secs.saturating_sub(newest_ts) <= 7 * 86_400;
             (sp, tp, done, fresh)
@@ -140,14 +147,57 @@ pub fn scan_library_entries(
     entries
 }
 
-fn folder_contains_supported_image(dir: &Path) -> bool {
+fn is_standalone_poster_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "poster.jpg"
+            | "poster.jpeg"
+            | "poster.png"
+            | "poster.webp"
+            | "folder.jpg"
+            | "folder.jpeg"
+            | "folder.png"
+            | "folder.webp"
+    )
+}
+
+/// Returns `true` when `dir` directly contains at least one non-poster supported image file.
+pub fn folder_contains_supported_image(dir: &Path) -> bool {
     let Ok(rd) = fs::read_dir(dir) else {
         return false;
     };
     rd.filter_map(Result::ok).any(|e| {
         let p = e.path();
-        p.is_file() && FormatRegistry::is_supported_image_extension(&p)
+        if !p.is_file() || !FormatRegistry::is_supported_image_extension(&p) {
+            return false;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || is_standalone_poster_name(&name) {
+            return false;
+        }
+        true
     })
+}
+
+fn count_folder_images_and_bytes(dir: &Path) -> (usize, u64) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for e in rd.filter_map(Result::ok) {
+        let p = e.path();
+        if !p.is_file() || !FormatRegistry::is_supported_image_extension(&p) {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        count += 1;
+        bytes = bytes.saturating_add(e.metadata().map(|m| m.len()).unwrap_or(0));
+    }
+    (count, bytes)
 }
 
 fn folder_contains_manga_entries(dir: &Path) -> bool {
@@ -1743,9 +1793,8 @@ impl AetherApp {
                 self.trigger_slide_transition(180.0, 0.0);
                 self.open_library_folder(&entry.path)
             }
-            LibraryItemKind::Cbz | LibraryItemKind::Pdf => self.load_path_command(entry.path),
-            LibraryItemKind::ImageFolder => {
-                self.open_loose_images_in_folder_at(&entry.path, entry.saved_page)
+            LibraryItemKind::Cbz | LibraryItemKind::Pdf | LibraryItemKind::ImageFolder => {
+                self.load_path_command(entry.path)
             }
         }
     }
@@ -1877,7 +1926,7 @@ impl AetherApp {
                     self.top_bar_target = 0.0;
                     self.top_bar_anim = 0.0;
                     self.page_jump_editing = false;
-                    return self.open_loose_images_in_folder_at(&entry.path, Some(session.page_index));
+                    return self.load_path_command(entry.path);
                 }
                 return self.open_library_index(idx);
             }

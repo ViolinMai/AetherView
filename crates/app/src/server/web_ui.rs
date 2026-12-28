@@ -170,7 +170,8 @@ const S={
   pz:{scale:1,tx:0,ty:0},
   lastTouchTs:0,
   pendingAnim:'',
-  io:null
+  io:null,
+  preloadImgs:new Map()
 };
 const TAB_ORDER={home:0,favorites:1,all:2,search:3,history:4};
 const $=id=>document.getElementById(id);
@@ -336,7 +337,8 @@ function render(){
     v.innerHTML=`<h1>History</h1><input id="hin" class="search-in" placeholder="Search history…" value="${esc(S.hq)}" oninput="S.hq=this.value;renderHistoryList()"><div id="hlist">${buildHistoryHtml()}</div>`;
   } else if(S.tab==='series' && S.series){
     const s=S.series;
-    let h=`<div class="head-bar"><button class="back" onclick="go('home')">‹</button><h1>${esc(s.name)}</h1>`;
+    const backAction=s.parent_id?`openSeries('${esc(s.parent_id)}')`:`go('home')`;
+    let h=`<div class="head-bar"><button class="back" onclick="${backAction}">‹</button><h1>${esc(s.name)}</h1>`;
     if(S.selMode){
       h+=`<button class="pill" onclick="selAll()">All</button>
           <button class="pill acc" onclick="bulkMark(true)">Read (${S.selKeys.size})</button>
@@ -350,6 +352,18 @@ function render(){
     }
     h+=`</div><div class="hsub" style="margin-bottom:18px">${s.completed_count}/${s.total_chapters} read</div><div class="pgrid">`;
     for(const ch of s.chapters){
+      if(ch.is_folder){
+        const cov=`/api/cover/${esc(ch.sub_series_id)}`;
+        const sub=ch.sub_total>0?`${ch.sub_completed}/${ch.sub_total} read`:'Folder';
+        h+=`<div class="pcard">
+          <button style="text-align:left;width:100%" onclick="openSeries('${esc(ch.sub_series_id)}')">
+            <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'')}</div>
+            <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
+          </button>
+          <div class="pmeta"><span>${esc(sub)}</span><button class="more" onclick="openSeries('${esc(ch.sub_series_id)}')">›</button></div>
+        </div>`;
+        continue;
+      }
       const cov=`/api/chapter-cover/${esc(s.id)}/${encodeURIComponent(ch.key)}`;
       const isSel=S.selKeys.has(ch.key);
       const badge=ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'');
@@ -505,10 +519,51 @@ window.addEventListener('beforeunload',()=>sendProgress(true));
 
 function releaseReaderImages(){
   if(S.io){S.io.disconnect();S.io=null;}
+  if(S.preloadImgs){
+    for(const img of S.preloadImgs.values()){img.src='';}
+    S.preloadImgs.clear();
+  }
   document.querySelectorAll('#reader-root img').forEach(img=>{
     img.src='';
     img.removeAttribute('src');
   });
+}
+
+function preloadPagedNeighbors(p){
+  if(!S.reader || S.mode!=='paged') return;
+  const r=S.reader;
+  const enc=encodeURIComponent(r.key);
+  const want=new Set([p-2,p-1,p,p+1,p+2,p+3].filter(i=>i>=0 && i<r.page_count));
+  for(const idx of want){
+    if(!S.preloadImgs.has(idx)){
+      const im=new Image();
+      im.decoding='async';
+      im.src=pageUrl(r.sid,enc,idx);
+      S.preloadImgs.set(idx,im);
+    }
+  }
+  for(const [k,im] of [...S.preloadImgs.entries()]){
+    if(Math.abs(k-p)>4){im.src='';S.preloadImgs.delete(k);}
+  }
+}
+
+function warmScrollWindow(centerPage){
+  const sc=$('rsc');
+  if(!sc || !S.reader) return;
+  const imgs=sc.querySelectorAll('img');
+  for(let i=0;i<imgs.length;i++){
+    const img=imgs[i];
+    const dist=Math.abs(i-centerPage);
+    if(i>=centerPage-3 && i<=centerPage+6){
+      if(!img.getAttribute('src') && img.dataset.src){
+        img.setAttribute('src',img.dataset.src);
+      }
+    } else if(dist>12 && img.getAttribute('src')){
+      if(img.offsetHeight>80) img.style.minHeight=img.offsetHeight+'px';
+      img.src='';
+      img.removeAttribute('src');
+    }
+  }
 }
 
 async function openReader(sid,key){
@@ -595,6 +650,7 @@ function setPage(p){
     img.src=pageUrl(S.reader.sid,encodeURIComponent(S.reader.key),p);
     applyPzTransform(img);
   }
+  preloadPagedNeighbors(p);
   updatePagedEoc();
   scheduleProgress();
 }
@@ -814,7 +870,8 @@ function renderReader(){
     let imgs='';
     for(let i=0;i<r.page_count;i++){
       const src=pageUrl(r.sid,enc,i);
-      imgs+=`<img data-i="${i}" data-src="${src}" ${Math.abs(i-r.page)<=4?`src="${src}"`:''}>`;
+      const eager=(i>=r.page-3 && i<=r.page+6);
+      imgs+=`<img data-i="${i}" data-src="${src}" decoding="async" ${eager?`src="${src}"`:''}>`;
     }
     const eoc=`<div class="eoc">
       <div class="eoc-title">End of Chapter</div>
@@ -830,25 +887,27 @@ function renderReader(){
     const vp=$('rsc-vp');
     const sc=$('rsc');
 
-    // Memory-safe IntersectionObserver scoped to the fixed scroll viewport
+    // Generous, smooth IntersectionObserver + rolling preload window (no harsh loading flashes!)
     if('IntersectionObserver' in window){
       S.io=new IntersectionObserver(entries=>{
         for(const en of entries){
           const img=en.target;
+          const idx=Number(img.dataset.i||0);
           if(en.isIntersecting){
             if(!img.getAttribute('src')){
               img.setAttribute('src',img.dataset.src);
             }
             img.onload=()=>{if(img.offsetHeight>80) img.style.minHeight=img.offsetHeight+'px';};
-          } else if(img.getAttribute('src')){
+          } else if(img.getAttribute('src') && Math.abs(idx-r.page)>12){
             if(img.offsetHeight>80) img.style.minHeight=img.offsetHeight+'px';
             img.src='';
             img.removeAttribute('src');
           }
         }
-      },{root:vp,rootMargin:'2400px 0px'});
+      },{root:vp,rootMargin:'6000px 0px'});
       sc.querySelectorAll('img').forEach(img=>S.io.observe(img));
     }
+    warmScrollWindow(r.page);
 
     // Pinch zoom-out/in (0.5x..3.0x) with horizontal pan locked when scale <= 1.01 + smooth animated double-tap fit
     let tx=0,ty=0,moved=false,lastTapT=0,tapTimer=null;
@@ -916,7 +975,7 @@ function renderReader(){
       for(let i=0;i<children.length;i++){
         if(children[i].offsetTop<=mid) best=i; else break;
       }
-      if(best!==r.page){r.page=best;const lbl=$('rpage-lbl');if(lbl)lbl.textContent=`${best+1} / ${r.page_count}`;scheduleProgress();}
+      if(best!==r.page){r.page=best;const lbl=$('rpage-lbl');if(lbl)lbl.textContent=`${best+1} / ${r.page_count}`;warmScrollWindow(best);scheduleProgress();}
     };
     vp.addEventListener('scroll',scrollHandler,{passive:true});
     if(r.page>0){
@@ -932,6 +991,7 @@ function renderReader(){
     </div>`;
     $('reader-root').innerHTML=`${top}<div class="rpaged" id="rpaged"><img id="rpaged-img" src="${src}"></div>${eocBar}${bot}`;
     bindPagedGestures($('rpaged'),$('rpaged-img'));
+    preloadPagedNeighbors(r.page);
   }
 }
 document.querySelectorAll('#sec-switch button').forEach(b=>b.classList.toggle('active',b.dataset.sec===S.sec));

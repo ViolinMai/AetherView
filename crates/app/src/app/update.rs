@@ -2590,6 +2590,49 @@ impl AetherApp {
             let _ = self.config.save();
         }
 
+        // Open image-folder chapters natively inside the virtualized comic/chapter reader!
+        if path.is_dir() && super::library::folder_contains_supported_image(&path) {
+            return match CbzDocument::open(&path) {
+                Ok(doc) => {
+                    self.discover_sibling_chapters(&path);
+                    self.reset_document_view_state();
+                    self.directory_files.clear();
+                    self.ocr_result = None;
+                    self.selected_ocr_words.clear();
+                    let saved_page = self
+                        .library_root
+                        .as_ref()
+                        .and_then(|r| {
+                            if self.tracker.is_folder_tracked(r) {
+                                self.tracker.chapter_progress(r, &path).map(|c| c.page)
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| self.config.get_bookmark(&path))
+                        .unwrap_or(0);
+                    let start_page = saved_page.min(doc.page_count().saturating_sub(1));
+                    self.doc_page_gap = 0.0;
+                    self.doc_layout_mode = DocumentLayoutMode::ContinuousVertical;
+                    self.cbz_doc = Some(doc);
+                    self.pdf_doc = None;
+                    self.content_type = ActiveContentType::Cbz;
+                    self.mode = AppMode::ComicReader;
+                    self.sidebar_tab = SidebarTab::Pages;
+                    self.active_surface = None;
+                    self.base_surface = None;
+                    self.doc_zoom = self.restore_doc_zoom_for(&path);
+                    self.top_bar_target = 0.0;
+                    self.top_bar_anim = 0.0;
+                    self.jump_doc_to_page(start_page)
+                }
+                Err(e) => {
+                    self.error_banner = Some(e.to_string());
+                    Task::none()
+                }
+            };
+        }
+
         let mut header = [0u8; 64];
         if let Ok(mut f) = fs::File::open(&path) {
             let _ = std::io::Read::read(&mut f, &mut header);

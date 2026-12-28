@@ -43,6 +43,8 @@ struct LibrarySnapshot {
     hidden: HashSet<String>,
     tracker: LibraryTracker,
     series: Vec<(String, PathBuf, Option<PathBuf>)>,
+    /// Maps every top-level series AND every nested `SubFolder` sid -> `(dir_path, parent_sid)`.
+    all_folders: HashMap<String, (PathBuf, Option<String>)>,
 }
 
 struct ServerState {
@@ -148,6 +150,10 @@ impl ServerState {
             let _ = tracker.save();
         }
         let series = discover_series(&roots, &works, &find_cfg.custom_posters, &hidden);
+        let mut all_folders: HashMap<String, (PathBuf, Option<String>)> = HashMap::new();
+        for (sid, dir, _) in &series {
+            register_folder_tree(sid, dir, None, 4, &hidden, &mut all_folders);
+        }
         let snap = LibrarySnapshot {
             taken_at: Instant::now(),
             cfg,
@@ -159,6 +165,7 @@ impl ServerState {
             hidden,
             tracker,
             series,
+            all_folders,
         };
         *self.snapshot_cache.lock() = Some(snap.clone());
         snap
@@ -397,6 +404,80 @@ fn parse_query_params(raw_query: &str) -> HashMap<String, String> {
     map
 }
 
+fn register_folder_tree(
+    sid: &str,
+    dir: &Path,
+    parent_sid: Option<String>,
+    max_depth: usize,
+    hidden: &HashSet<String>,
+    out: &mut HashMap<String, (PathBuf, Option<String>)>,
+) {
+    out.insert(sid.to_string(), (dir.to_path_buf(), parent_sid));
+    if max_depth == 0 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for item in rd.filter_map(Result::ok) {
+        let p = item.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let key = LibraryTracker::canonical_folder_key(&p);
+        if hidden.contains(&key) {
+            continue;
+        }
+        // Only register subfolders that hold nested subdirs/PDF/CBZ (image-only folders are chapters!).
+        let has_imgs = crate::app::library::folder_contains_supported_image(&p);
+        let has_docs = fs::read_dir(&p)
+            .ok()
+            .map(|r| {
+                r.filter_map(Result::ok).any(|e| {
+                    let ep = e.path();
+                    ep.is_file()
+                        && matches!(
+                            ep.extension()
+                                .and_then(|x| x.to_str())
+                                .map(|s| s.to_ascii_lowercase())
+                                .as_deref(),
+                            Some("cbz") | Some("pdf")
+                        )
+                })
+            })
+            .unwrap_or(false);
+        let has_sub = fs::read_dir(&p)
+            .ok()
+            .map(|r| {
+                r.filter_map(Result::ok).any(|e| {
+                    let ep = e.path();
+                    ep.is_dir()
+                        && !e.file_name().to_string_lossy().starts_with('.')
+                        && crate::app::library::folder_has_readable_content(&ep, max_depth - 1)
+                })
+            })
+            .unwrap_or(false);
+        if has_docs || has_sub || (has_imgs && has_sub) {
+            let child_sid = series_id_for(&p);
+            register_folder_tree(&child_sid, &p, Some(sid.to_string()), max_depth - 1, hidden, out);
+        }
+    }
+}
+
+fn resolve_folder_by_sid(sid: &str, snap: &LibrarySnapshot) -> Option<(PathBuf, Option<String>)> {
+    if let Some(hit) = snap.all_folders.get(sid) {
+        return Some(hit.clone());
+    }
+    snap.series
+        .iter()
+        .find(|(id, _, _)| id == sid)
+        .map(|(_, d, _)| (d.clone(), None))
+}
+
 fn safe_chapter_join(series_dir: &Path, ch_key: &str) -> Option<PathBuf> {
     if ch_key.is_empty() || ch_key.contains('/') || ch_key.contains('\\') || ch_key.contains("..") {
         return None;
@@ -404,11 +485,16 @@ fn safe_chapter_join(series_dir: &Path, ch_key: &str) -> Option<PathBuf> {
     let canon_dir = fs::canonicalize(series_dir).ok()?;
     let joined = canon_dir.join(ch_key);
     let canon_file = fs::canonicalize(&joined).ok()?;
-    if canon_file.is_file() && canon_file.starts_with(&canon_dir) {
-        Some(canon_file)
-    } else {
-        None
+    if !canon_file.starts_with(&canon_dir) {
+        return None;
     }
+    if canon_file.is_file() {
+        return Some(canon_file);
+    }
+    if canon_file.is_dir() && crate::app::library::folder_contains_supported_image(&canon_file) {
+        return Some(canon_file);
+    }
+    None
 }
 
 fn file_newest_ts(path: &Path) -> u64 {
@@ -875,21 +961,73 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                 let st = state.clone();
                 let file_opt = tokio::task::spawn_blocking(move || {
                     let snap = st.snapshot();
-                    let (_, dir, _) = snap.series.into_iter().find(|(id, _, _)| id == &sid)?;
+                    let (dir, _) = resolve_folder_by_sid(&sid, &snap)?;
                     let fp = safe_chapter_join(&dir, &ch_key)?;
-                    Some((fp, ch_key))
+                    if fp.is_dir() {
+                        let tmp_cbz = std::env::temp_dir().join(format!(
+                            "aether_ch_{}_{}.cbz",
+                            std::process::id(),
+                            current_unix_secs()
+                        ));
+                        let f = fs::File::create(&tmp_cbz).ok()?;
+                        let mut zw = zip::ZipWriter::new(f);
+                        let opts = zip::write::SimpleFileOptions::default()
+                            .compression_method(zip::CompressionMethod::Stored);
+                        let mut imgs: Vec<(String, PathBuf)> = fs::read_dir(&fp)
+                            .ok()?
+                            .filter_map(Result::ok)
+                            .filter_map(|e| {
+                                let p = e.path();
+                                if !p.is_file()
+                                    || !aether_image::FormatRegistry::is_supported_image_extension(&p)
+                                {
+                                    return None;
+                                }
+                                let n = e.file_name().to_string_lossy().to_string();
+                                if n.starts_with('.') {
+                                    return None;
+                                }
+                                Some((n, p))
+                            })
+                            .collect();
+                        imgs.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+                        let mut buf = vec![0u8; 64 * 1024];
+                        for (name, p) in imgs {
+                            if zw.start_file(&name, opts).is_err() {
+                                continue;
+                            }
+                            if let Ok(mut src) = fs::File::open(&p) {
+                                loop {
+                                    match src.read(&mut buf) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => {
+                                            if zw.write_all(&buf[..n]).is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        zw.finish().ok()?;
+                        return Some((tmp_cbz, format!("{ch_key}.cbz"), true));
+                    }
+                    Some((fp, ch_key, false))
                 })
                 .await
                 .ok()
                 .flatten();
 
-                if let Some((fp, fname)) = file_opt {
+                if let Some((fp, fname, cleanup)) = file_opt {
                     let ctype = if fname.to_ascii_lowercase().ends_with(".pdf") {
                         "application/pdf"
                     } else {
                         "application/vnd.comicbook+zip"
                     };
                     stream_download_file(&mut stream, &fp, &fname, ctype, range_hdr.as_deref()).await;
+                    if cleanup {
+                        let _ = fs::remove_file(&fp);
+                    }
                     return;
                 }
                 write_response(&mut stream, "404 Not Found", "text/plain", b"not found", &[]).await;
@@ -961,7 +1099,7 @@ fn build_home_json(state: &ServerState) -> Value {
     let accent_hex = format!("#{:02x}{:02x}{:02x}", ar, ag, ab);
 
     let mut id_by_key: HashMap<String, String> = HashMap::new();
-    for (sid, dir, _) in &snap.series {
+    for (sid, (dir, _)) in &snap.all_folders {
         id_by_key.insert(LibraryTracker::canonical_folder_key(dir), sid.clone());
     }
 
@@ -1009,6 +1147,9 @@ fn build_home_json(state: &ServerState) -> Value {
         let entries: Vec<_> = all_entries
             .into_iter()
             .filter(|e| {
+                if e.kind == crate::app::messages::LibraryItemKind::SubFolder {
+                    return false;
+                }
                 let c = fs::canonicalize(&e.path)
                     .unwrap_or_else(|_| e.path.clone())
                     .to_string_lossy()
@@ -1016,9 +1157,9 @@ fn build_home_json(state: &ServerState) -> Value {
                 !snap.hidden.contains(&c)
             })
             .collect();
-        let completed_count = entries.iter().filter(|e| e.completed).count();
-        let total_chapters = entries.len();
-        let updated_at = tf.map(|f| f.updated_at).unwrap_or(0);
+        let (completed_count, total_chapters, updated_at, _) =
+            crate::app::library::recursive_folder_stats(dir, &snap.tracker, 5);
+        let updated_at = updated_at.max(tf.map(|f| f.updated_at).unwrap_or(0));
         let is_fav = snap.favorites.contains(&fk);
 
         if !in_prog_keys.contains(&fk) && completed_count > 0 {
@@ -1155,12 +1296,12 @@ fn filtered_series_entries(
     sid: &str,
     snap: &LibrarySnapshot,
 ) -> Option<(PathBuf, String, Vec<crate::app::messages::LibraryEntry>)> {
-    let (_, dir, _) = snap.series.iter().find(|(id, _, _)| id == sid)?;
+    let (dir, _) = resolve_folder_by_sid(sid, snap)?;
     let name = dir
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| sid.to_string());
-    let entries = scan_library_entries(dir, &snap.cfg, &snap.tracker)
+    let entries = scan_library_entries(&dir, &snap.cfg, &snap.tracker)
         .into_iter()
         .filter(|e| {
             let c = fs::canonicalize(&e.path)
@@ -1170,29 +1311,52 @@ fn filtered_series_entries(
             !snap.hidden.contains(&c)
         })
         .collect();
-    Some((dir.clone(), name, entries))
+    Some((dir, name, entries))
 }
 
 fn build_series_json(sid: &str, state: &ServerState) -> Option<Value> {
     let snap = state.snapshot();
+    let (_, parent_id) = resolve_folder_by_sid(sid, &snap)?;
     let (dir, name, entries) = filtered_series_entries(sid, &snap)?;
     let fk = LibraryTracker::canonical_folder_key(&dir);
-    let completed_count = entries.iter().filter(|e| e.completed).count();
+    let (completed_count, total_chapters, _, _) =
+        crate::app::library::recursive_folder_stats(&dir, &snap.tracker, 5);
 
     let resume_key = snap
         .tracker
         .get_folder(&dir)
         .and_then(|f| f.last_chapter_key.clone())
-        .filter(|k| entries.iter().any(|e| &e.chapter_key == k))
-        .or_else(|| entries.iter().find(|e| !e.completed).map(|e| e.chapter_key.clone()))
-        .or_else(|| entries.first().map(|e| e.chapter_key.clone()));
+        .filter(|k| {
+            entries
+                .iter()
+                .any(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder && &e.chapter_key == k)
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder && !e.completed)
+                .map(|e| e.chapter_key.clone())
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder)
+                .map(|e| e.chapter_key.clone())
+        });
 
     let chapters: Vec<Value> = entries
         .iter()
         .map(|e| {
+            let is_folder = e.kind == crate::app::messages::LibraryItemKind::SubFolder;
             let pages = e.total_pages.unwrap_or(0);
             let page = e.saved_page.unwrap_or(0);
-            let progress = if e.completed {
+            let progress = if is_folder {
+                if e.sub_total > 0 {
+                    (e.sub_completed as f64 / e.sub_total as f64).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            } else if e.completed {
                 1.0
             } else if pages > 0 {
                 ((page + 1) as f64 / pages as f64).clamp(0.0, 0.99)
@@ -1214,16 +1378,21 @@ fn build_series_json(sid: &str, state: &ServerState) -> Option<Value> {
                 "is_new": e.is_new,
                 "is_favorite": snap.favorites.contains(&c),
                 "progress": progress,
+                "is_folder": is_folder,
+                "sub_series_id": if is_folder { series_id_for(&e.path) } else { String::new() },
+                "sub_completed": e.sub_completed,
+                "sub_total": e.sub_total,
             })
         })
         .collect();
 
     Some(json!({
         "id": sid,
+        "parent_id": parent_id,
         "name": name,
         "is_favorite": snap.favorites.contains(&fk),
         "completed_count": completed_count,
-        "total_chapters": entries.len(),
+        "total_chapters": total_chapters,
         "resume_key": resume_key,
         "chapters": chapters,
     }))
@@ -1299,6 +1468,45 @@ fn build_series_zip_bundle(
 
     let mut copy_buf = vec![0u8; 64 * 1024];
     for e in slice {
+        if e.path.is_dir() && crate::app::library::folder_contains_supported_image(&e.path) {
+            let mut imgs: Vec<(String, PathBuf)> = fs::read_dir(&e.path)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter_map(|ent| {
+                    let p = ent.path();
+                    if !p.is_file() || !aether_image::FormatRegistry::is_supported_image_extension(&p) {
+                        return None;
+                    }
+                    let n = ent.file_name().to_string_lossy().to_string();
+                    if n.starts_with('.') {
+                        return None;
+                    }
+                    Some((n, p))
+                })
+                .collect();
+            imgs.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+            for (name, p) in imgs {
+                let zip_entry_name = format!("{}/{}", e.chapter_key, name);
+                if zw.start_file(&zip_entry_name, opts).is_err() {
+                    continue;
+                }
+                if let Ok(mut src) = fs::File::open(&p) {
+                    loop {
+                        match src.read(&mut copy_buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if zw.write_all(&copy_buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         if !e.path.is_file() {
             continue;
         }
@@ -1325,16 +1533,21 @@ fn build_series_zip_bundle(
 
 fn render_series_poster_jpeg(sid: &str, state: &ServerState) -> Option<Vec<u8>> {
     let snap = state.snapshot();
-    let (_, dir, poster) = snap.series.into_iter().find(|(id, _, _)| id == sid)?;
+    let (dir, _) = resolve_folder_by_sid(sid, &snap)?;
+    let custom_poster = snap
+        .series
+        .iter()
+        .find(|(id, _, _)| id == sid)
+        .and_then(|(_, _, p)| p.as_deref());
     let entries = scan_library_entries(&dir, &snap.cfg, &snap.tracker);
     let (w, h, raw) =
-        decode_manga_poster_cached(&dir, poster.as_deref(), &entries, &state.image_engine)?;
+        decode_manga_poster_cached(&dir, custom_poster, &entries, &state.image_engine)?;
     encode_rgba_jpeg(w, h, &raw, 82)
 }
 
 fn render_chapter_cover_jpeg(sid: &str, ch_key: &str, state: &ServerState) -> Option<Vec<u8>> {
     let snap = state.snapshot();
-    if let Some((_, dir, _)) = snap.series.into_iter().find(|(id, _, _)| id == sid) {
+    if let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) {
         if let Some(fp) = safe_chapter_join(&dir, ch_key) {
             if let Some(kind) = library_item_kind_for_path(&fp) {
                 if let Some((w, h, raw)) =
@@ -1357,11 +1570,17 @@ fn render_chapter_cover_jpeg(sid: &str, ch_key: &str, state: &ServerState) -> Op
 fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<Value> {
     let snap = state.snapshot();
     let (dir, series_name, entries) = filtered_series_entries(sid, &snap)?;
-    let pos = entries.iter().position(|e| e.chapter_key == ch_key)?;
-    let entry = &entries[pos];
+    let readable: Vec<_> = entries
+        .into_iter()
+        .filter(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder)
+        .collect();
+    let pos = readable.iter().position(|e| e.chapter_key == ch_key)?;
+    let entry = &readable[pos];
     let fp = safe_chapter_join(&dir, ch_key)?;
 
-    let (page_count, format) = if fp
+    let (page_count, format) = if fp.is_dir() {
+        (CbzDocument::open(&fp).ok()?.page_count(), "images")
+    } else if fp
         .extension()
         .and_then(|x| x.to_str())
         .map(|s| s.eq_ignore_ascii_case("cbz"))
@@ -1374,9 +1593,9 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
 
     let prev_key = pos
         .checked_sub(1)
-        .and_then(|i| entries.get(i))
+        .and_then(|i| readable.get(i))
         .map(|e| e.chapter_key.clone());
-    let next_key = entries.get(pos + 1).map(|e| e.chapter_key.clone());
+    let next_key = readable.get(pos + 1).map(|e| e.chapter_key.clone());
 
     Some(json!({
         "title": entry.title,
@@ -1398,7 +1617,7 @@ fn serve_chapter_page(
     state: &ServerState,
 ) -> Option<(&'static str, Vec<u8>)> {
     let snap = state.snapshot();
-    let (_, dir, _) = snap.series.into_iter().find(|(id, _, _)| id == sid)?;
+    let (dir, _) = resolve_folder_by_sid(sid, &snap)?;
     let fp = safe_chapter_join(&dir, ch_key)?;
 
     let cache_key = format!(
@@ -1412,13 +1631,14 @@ fn serve_chapter_page(
         return Some(("image/jpeg", hit));
     }
 
-    let is_cbz = fp
-        .extension()
-        .and_then(|x| x.to_str())
-        .map(|s| s.eq_ignore_ascii_case("cbz"))
-        .unwrap_or(false);
+    let is_cbz_or_dir = fp.is_dir()
+        || fp
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|s| s.eq_ignore_ascii_case("cbz"))
+            .unwrap_or(false);
 
-    if is_cbz {
+    if is_cbz_or_dir {
         let cbz = CbzDocument::open(&fp).ok()?;
         if dark_mode {
             let frame = cbz.decode_page(page_idx, &state.image_engine).ok()?;
@@ -1471,7 +1691,7 @@ fn handle_progress_post(body: &[u8], state: &ServerState) -> bool {
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
-    let Some((_, dir, _)) = snap.series.into_iter().find(|(id, _, _)| id == sid) else {
+    let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) else {
         return false;
     };
     let Some(fp) = safe_chapter_join(&dir, ch_key) else {
@@ -1511,7 +1731,7 @@ fn handle_mark_read_post(body: &[u8], state: &ServerState) -> bool {
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
-    let Some((_, dir, _)) = snap.series.into_iter().find(|(id, _, _)| id == sid) else {
+    let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) else {
         return false;
     };
     let fk = LibraryTracker::canonical_folder_key(&dir);
@@ -1558,7 +1778,7 @@ fn handle_favorite_post(body: &[u8], state: &ServerState) -> Option<bool> {
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
-    let (_, dir, _) = snap.series.into_iter().find(|(id, _, _)| id == sid)?;
+    let (dir, _) = resolve_folder_by_sid(sid, &snap)?;
     let target = match ch_key {
         Some(ck) => safe_chapter_join(&dir, ck)?,
         None => dir,
@@ -1580,7 +1800,7 @@ fn handle_hide_post(body: &[u8], state: &ServerState) -> bool {
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
-    let Some((_, dir, _)) = snap.series.into_iter().find(|(id, _, _)| id == sid) else {
+    let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) else {
         return false;
     };
     let target = match ch_key {
@@ -1608,7 +1828,7 @@ fn handle_delete_post(body: &[u8], state: &ServerState) -> bool {
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
-    let Some((_, dir, _)) = snap.series.into_iter().find(|(id, _, _)| id == sid) else {
+    let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) else {
         return false;
     };
     let Some(target) = safe_chapter_join(&dir, ch_key) else {
@@ -1723,7 +1943,11 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
         let ch = tmp.join("Ch 01.cbz");
         fs::write(&ch, b"ok").unwrap();
+        let img_dir = tmp.join("Chapter 1");
+        fs::create_dir_all(&img_dir).unwrap();
+        fs::write(img_dir.join("001.png"), b"png").unwrap();
         assert!(safe_chapter_join(&tmp, "Ch 01.cbz").is_some());
+        assert!(safe_chapter_join(&tmp, "Chapter 1").is_some());
         assert!(safe_chapter_join(&tmp, "../etc/passwd").is_none());
         assert!(safe_chapter_join(&tmp, "sub/Ch 01.cbz").is_none());
         let _ = fs::remove_dir_all(&tmp);
