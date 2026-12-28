@@ -1660,7 +1660,8 @@ impl AetherApp {
         self.current_library_index = None;
         self.last_reading_session = None;
         self.library_filter.clear();
-        self.library_filter_mode = LibraryFilterMode::All;
+        self.library_filter_mode = self.default_library_filter_mode();
+        self.library_inflight_blurred.clear();
         self.recompute_filtered_library_indices();
         self.library_wheel_target_y = None;
         self.content_type = ActiveContentType::Library;
@@ -1689,6 +1690,27 @@ impl AetherApp {
         self.schedule_library_covers_for_visible()
     }
 
+    pub fn default_library_filter_mode(&self) -> LibraryFilterMode {
+        match self.config.default_grid_filter {
+            aether_core::DefaultGridFilter::All => LibraryFilterMode::All,
+            aether_core::DefaultGridFilter::Unread => LibraryFilterMode::Unread,
+        }
+    }
+
+    pub fn is_current_folder_blur_unread(&self) -> bool {
+        self.library_root
+            .as_deref()
+            .map(|d| self.config.is_folder_blur_unread(d))
+            .unwrap_or(false)
+    }
+
+    pub fn blur_toggle_target_dir(&self) -> Option<PathBuf> {
+        self.library_breadcrumbs()
+            .first()
+            .map(|(_, p)| p.clone())
+            .or_else(|| self.library_root.clone())
+    }
+
     /// Schedules RAM/QOI disk-cached cover thumbnails for the currently visible grid window
     /// (+1 row buffer). Promotes every visible item first so LRU never evicts an on-screen cover
     /// (fixing scroll flicker!), and skips early-return if any visible item is missing.
@@ -1701,6 +1723,7 @@ impl AetherApp {
         let Some((start, end)) = metrics.visible_item_range(self.library_scroll_y) else {
             return Task::none();
         };
+        let blur_unread = self.is_current_folder_blur_unread();
 
         // 1. Promote all visible covers so LRU cannot evict anything currently on screen.
         let mut has_missing = false;
@@ -1711,7 +1734,16 @@ impl AetherApp {
             let Some(entry) = self.library_items.get(entry_idx) else {
                 continue;
             };
-            if self.library_covers.contains(&entry.path) {
+            let use_blur = blur_unread && !entry.completed;
+            if use_blur {
+                if self.library_blurred_covers.contains(&entry.path) {
+                    self.library_blurred_covers.promote(&entry.path);
+                } else if !self.library_inflight_blurred.contains(&entry.path)
+                    && !self.library_failed_covers.contains(&entry.path)
+                {
+                    has_missing = true;
+                }
+            } else if self.library_covers.contains(&entry.path) {
                 self.library_covers.promote(&entry.path);
             } else if !self.library_inflight_covers.contains(&entry.path)
                 && !self.library_failed_covers.contains(&entry.path)
@@ -1739,52 +1771,91 @@ impl AetherApp {
             let Some(entry) = self.library_items.get(entry_idx) else {
                 continue;
             };
-            if self.library_covers.contains(&entry.path)
-                || self.library_failed_covers.contains(&entry.path)
-                || !self.library_inflight_covers.insert(entry.path.clone())
-            {
+            let use_blur = blur_unread && !entry.completed;
+            if self.library_failed_covers.contains(&entry.path) {
                 continue;
             }
-            let path = entry.path.clone();
-            let kind = entry.kind;
-            let sem = self.library_cover_semaphore.clone();
-            let img_eng = self.image_engine.clone();
+            if use_blur {
+                if self.library_blurred_covers.contains(&entry.path)
+                    || !self.library_inflight_blurred.insert(entry.path.clone())
+                {
+                    continue;
+                }
+                let path = entry.path.clone();
+                let kind = entry.kind;
+                let sem = self.library_cover_semaphore.clone();
+                let img_eng = self.image_engine.clone();
 
-            tasks.push(Task::perform(
-                async move {
-                    let Ok(_permit) = sem.acquire_owned().await else {
-                        return (path, None);
-                    };
-                    let p_clone = path.clone();
-                    let res = tokio::task::spawn_blocking(move || {
-                        let (sw, sh, raw) = decode_library_cover_cached(&p_clone, kind, &img_eng)?;
-                        let prepared = aether_image::prepare_card_cover_rgba(
-                            sw,
-                            sh,
-                            &raw,
-                            300,
-                            420,
-                            17.0,
-                            false,
-                            mat,
-                        );
-                        Some(prepared)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    (path, res)
-                },
-                |(path, opt)| match opt {
-                    Some((width, height, rgba)) => Message::LibraryCoverReady {
-                        path,
-                        width,
-                        height,
-                        rgba,
+                tasks.push(Task::perform(
+                    async move {
+                        let Ok(_permit) = sem.acquire_owned().await else {
+                            return (path, None);
+                        };
+                        let p_clone = path.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            let (sw, sh, raw) =
+                                decode_library_cover_cached(&p_clone, kind, &img_eng)?;
+                            let prepared = aether_image::prepare_blurred_card_cover_rgba(
+                                sw, sh, &raw, 150, 210, 8.5, mat,
+                            );
+                            Some(prepared)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        (path, res)
                     },
-                    None => Message::LibraryCoverFailed(path),
-                },
-            ));
+                    |(path, opt)| match opt {
+                        Some((width, height, rgba)) => Message::LibraryBlurredCoverReady {
+                            path,
+                            width,
+                            height,
+                            rgba,
+                        },
+                        None => Message::LibraryCoverFailed(path),
+                    },
+                ));
+            } else {
+                if self.library_covers.contains(&entry.path)
+                    || !self.library_inflight_covers.insert(entry.path.clone())
+                {
+                    continue;
+                }
+                let path = entry.path.clone();
+                let kind = entry.kind;
+                let sem = self.library_cover_semaphore.clone();
+                let img_eng = self.image_engine.clone();
+
+                tasks.push(Task::perform(
+                    async move {
+                        let Ok(_permit) = sem.acquire_owned().await else {
+                            return (path, None);
+                        };
+                        let p_clone = path.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            let (sw, sh, raw) =
+                                decode_library_cover_cached(&p_clone, kind, &img_eng)?;
+                            let prepared = aether_image::prepare_card_cover_rgba(
+                                sw, sh, &raw, 300, 420, 17.0, false, mat,
+                            );
+                            Some(prepared)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        (path, res)
+                    },
+                    |(path, opt)| match opt {
+                        Some((width, height, rgba)) => Message::LibraryCoverReady {
+                            path,
+                            width,
+                            height,
+                            rgba,
+                        },
+                        None => Message::LibraryCoverFailed(path),
+                    },
+                ));
+            }
         }
 
         if tasks.is_empty() {

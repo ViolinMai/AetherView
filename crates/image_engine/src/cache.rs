@@ -300,6 +300,54 @@ pub fn prepare_card_cover_rgba(
     (dst_w, dst_h, Bytes::from(canvas.into_raw()))
 }
 
+/// Ultra-fast blurred cover thumbnail generator:
+/// normalizes onto a tiny buffer (~60×84, 25× fewer pixels than 300×420), runs a 3-pass
+/// separable box blur (~0.15ms), optionally upscales to `dst_w × dst_h` for razor-sharp
+/// SDF rounded corners while keeping VRAM tiny, and bakes corner alpha.
+pub fn prepare_blurred_card_cover_rgba(
+    src_w: u32,
+    src_h: u32,
+    src_rgba: &[u8],
+    dst_w: u32,
+    dst_h: u32,
+    radius: f32,
+    mat_rgb: [u8; 3],
+) -> (u32, u32, Bytes) {
+    let dst_w = dst_w.max(16);
+    let dst_h = dst_h.max(16);
+    let small_w = (dst_w / 5).clamp(48, 72);
+    let small_h = (dst_h / 5).clamp(64, 96);
+
+    let (sw, sh, small_bytes) = prepare_card_cover_rgba(
+        src_w, src_h, src_rgba, small_w, small_h, 0.0, false, mat_rgb,
+    );
+    let mut small_buf = small_bytes.to_vec();
+    box_blur_rgba_3pass(&mut small_buf, sw as usize, sh as usize, 4);
+
+    let mut out_img = if dst_w > sw || dst_h > sh {
+        let Some(small_img) = RgbaImage::from_raw(sw, sh, small_buf) else {
+            return (sw, sh, Bytes::from(vec![0u8; (sw * sh * 4) as usize]));
+        };
+        image::imageops::resize(&small_img, dst_w, dst_h, image::imageops::FilterType::Triangle)
+    } else {
+        let Some(small_img) = RgbaImage::from_raw(sw, sh, small_buf) else {
+            return (sw, sh, Bytes::from(vec![0u8; (sw * sh * 4) as usize]));
+        };
+        small_img
+    };
+
+    let (ow, oh) = out_img.dimensions();
+    for px in out_img.chunks_exact_mut(4) {
+        if px[3] >= 250 {
+            px[3] = 255;
+        }
+    }
+    if radius > 0.5 {
+        apply_rounded_corners_rgba(out_img.as_mut(), ow, oh, radius, false);
+    }
+    (ow, oh, Bytes::from(out_img.into_raw()))
+}
+
 /// Fast O(W×H) 3-pass separable box blur (radius-independent) approximating a smooth Gaussian blur.
 fn box_blur_rgba_3pass(rgba: &mut [u8], w: usize, h: usize, radius: usize) {
     if radius == 0 || w < 2 || h < 2 || rgba.len() < w * h * 4 {
@@ -505,5 +553,35 @@ mod tests {
         assert!(w > 0 && h > 0);
         assert_eq!(bytes.len(), (w * h * 4) as usize);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn blurred_card_cover_preserves_dimensions_corners_and_smooths_edges() {
+        let w = 120u32;
+        let h = 168u32;
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let v = if x < w / 2 { 10u8 } else { 245u8 };
+                src[i] = v;
+                src[i + 1] = v;
+                src[i + 2] = v;
+                src[i + 3] = 255;
+            }
+        }
+        let (bw, bh, buf) =
+            prepare_blurred_card_cover_rgba(w, h, &src, 150, 210, 8.5, [20, 22, 28]);
+        assert_eq!((bw, bh), (150, 210));
+        assert_eq!(buf.len(), (150 * 210 * 4) as usize);
+        // Rounded corners transparent, interior opaque
+        assert_eq!(buf[3], 0);
+        assert_eq!(buf[(105 * 150 + 75) * 4 + 3], 255);
+        // Hard edge at midpoint must be smoothly blended across blur radius
+        let left_mid = buf[(105 * 150 + 68) * 4];
+        let right_mid = buf[(105 * 150 + 82) * 4];
+        assert!(left_mid > 20 && left_mid < 200, "left_mid={left_mid}");
+        assert!(right_mid > 60 && right_mid < 235, "right_mid={right_mid}");
+        assert!(left_mid < right_mid);
     }
 }

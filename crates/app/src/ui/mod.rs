@@ -917,6 +917,24 @@ impl AetherApp {
                 )
             });
 
+        let default_grid_filter_row = aether_core::DefaultGridFilter::ALL
+            .into_iter()
+            .fold(row![].spacing(4), |row_acc, mode| {
+                let active = self.config.default_grid_filter == mode;
+                row_acc.push(
+                    button(
+                        self.txt_med(mode.label())
+                            .size(12)
+                            .width(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 6])
+                    .style(seg_style(active))
+                    .on_press(Message::SetDefaultGridFilter(mode)),
+                )
+            });
+
         let swatch_row = ACCENT_SWATCHES
             .into_iter()
             .fold(row![].spacing(8), |row_acc, (name, rgb)| {
@@ -1578,6 +1596,16 @@ impl AetherApp {
                             column![
                                 self.txt_med("Typography").size(12).color(p.text_muted),
                                 font_row,
+                            ]
+                            .spacing(8),
+                        )
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(section_box_style),
+                        container(
+                            column![
+                                self.txt_med("Default Grid View").size(12).color(p.text_muted),
+                                default_grid_filter_row,
                             ]
                             .spacing(8),
                         )

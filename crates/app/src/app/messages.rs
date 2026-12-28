@@ -1,5 +1,6 @@
 use aether_core::{
-    AppMode, DecodedFrame, HomeBgFitMode, ServerAutoStart, UiFontStyle, UiThemePreset, ZoomMode,
+    AppMode, DecodedFrame, DefaultGridFilter, HomeBgFitMode, ServerAutoStart, UiFontStyle,
+    UiThemePreset, ZoomMode,
 };
 use aether_editing::{AspectRatioPreset, EditOperation, ExportFormatChoice, ResampleFilter};
 use aether_ocr::OcrDocumentResult;
@@ -295,6 +296,14 @@ pub enum Message {
     ToggleTrackCurrentFolder,
     ToggleChapterRead(usize),
     SetLibraryFilterMode(LibraryFilterMode),
+    SetDefaultGridFilter(DefaultGridFilter),
+    ToggleBlurUnreadCurrentFolder,
+    LibraryBlurredCoverReady {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Bytes,
+    },
     OpenLibraryItem(usize),
     ToggleLibrarySelectMode,
     LibrarySelectItem {

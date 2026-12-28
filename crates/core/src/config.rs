@@ -124,6 +124,24 @@ impl ServerAutoStart {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DefaultGridFilter {
+    #[default]
+    All,
+    Unread,
+}
+
+impl DefaultGridFilter {
+    pub const ALL: [Self; 2] = [Self::All, Self::Unread];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Unread => "Unread",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum HomeBgFitMode {
     #[default]
     AutoFit,
@@ -181,6 +199,8 @@ pub struct AppConfig {
     pub home_bg_crop: [f32; 4],
     pub sync_home_bg_to_web: bool,
     pub archived_folders: Vec<PathBuf>,
+    pub default_grid_filter: DefaultGridFilter,
+    pub blur_unread_folders: Vec<PathBuf>,
     pub manga_server_enabled: bool,
     pub manga_server_port: u16,
     pub manga_server_autostart: ServerAutoStart,
@@ -230,6 +250,8 @@ impl Default for AppConfig {
             home_bg_crop: [0.0, 0.0, 1.0, 1.0],
             sync_home_bg_to_web: false,
             archived_folders: Vec::new(),
+            default_grid_filter: DefaultGridFilter::All,
+            blur_unread_folders: Vec::new(),
             manga_server_enabled: false,
             manga_server_port: 47821,
             manga_server_autostart: ServerAutoStart::Manual,
@@ -315,5 +337,27 @@ impl AppConfig {
             .get(&path.to_string_lossy().to_string())
             .copied()
             .map(|z| z.clamp(0.35, 4.5))
+    }
+
+    pub fn is_folder_blur_unread(&self, dir: &Path) -> bool {
+        let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        self.blur_unread_folders.iter().any(|entry| {
+            let canon_entry = fs::canonicalize(entry).unwrap_or_else(|_| entry.clone());
+            canon_dir == canon_entry || canon_dir.starts_with(&canon_entry)
+        })
+    }
+
+    pub fn toggle_folder_blur_unread(&mut self, dir: &Path) -> bool {
+        let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if self.is_folder_blur_unread(&canon_dir) {
+            self.blur_unread_folders.retain(|entry| {
+                let canon_entry = fs::canonicalize(entry).unwrap_or_else(|_| entry.clone());
+                !(canon_dir == canon_entry || canon_dir.starts_with(&canon_entry))
+            });
+            false
+        } else {
+            self.blur_unread_folders.push(canon_dir);
+            true
+        }
     }
 }

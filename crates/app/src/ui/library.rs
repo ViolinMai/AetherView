@@ -170,6 +170,19 @@ impl AetherApp {
             })
             .width(Length::Fixed(180.0));
 
+        let blur_unread = self.is_current_folder_blur_unread();
+        let blur_btn = if blur_unread {
+            button(self.txt_med("Unblur").size(14).color(p.accent))
+                .padding([8, 15])
+                .style(pill_toggle_style(p, true))
+                .on_press(Message::ToggleBlurUnreadCurrentFolder)
+        } else {
+            button(self.txt_med("Blur Unread").size(14).color(p.text_primary))
+                .padding([8, 15])
+                .style(pill_button_style(p))
+                .on_press(Message::ToggleBlurUnreadCurrentFolder)
+        };
+
         let select_btn = if self.library_select_mode {
             button(self.txt_semi("Done").size(14).color(p.accent))
                 .padding([8, 15])
@@ -283,15 +296,6 @@ impl AetherApp {
                             self.library_filter_mode == LibraryFilterMode::Unread,
                         ))
                         .on_press(Message::SetLibraryFilterMode(LibraryFilterMode::Unread)),
-                )
-                .push(
-                    button(self.txt_med(format!("Read {}", completed_count)).size(12))
-                        .padding([5, 11])
-                        .style(pill_toggle_style(
-                            p,
-                            self.library_filter_mode == LibraryFilterMode::Read,
-                        ))
-                        .on_press(Message::SetLibraryFilterMode(LibraryFilterMode::Read)),
                 );
         }
         sub_row = sub_row
@@ -315,7 +319,7 @@ impl AetherApp {
         let header_top: iced::Element<'_, Message> = if is_compact {
             column![
                 heading_row,
-                row![resume_btn, select_btn, search_box]
+                row![resume_btn, select_btn, blur_btn, search_box]
                     .spacing(10)
                     .align_y(Alignment::Center),
             ]
@@ -328,6 +332,7 @@ impl AetherApp {
                 horizontal_space(),
                 resume_btn,
                 select_btn,
+                blur_btn,
                 search_box,
             ]
             .spacing(12)
@@ -395,7 +400,12 @@ impl AetherApp {
             card_for: Box::new(move |pos: usize| {
                 let entry_idx = filtered_indices[pos];
                 let entry = &self.library_items[entry_idx];
-                let cover = self.library_covers.peek(&entry.path).cloned();
+                let should_blur = blur_unread && !entry.completed;
+                let cover = if should_blur {
+                    self.library_blurred_covers.peek(&entry.path).cloned()
+                } else {
+                    self.library_covers.peek(&entry.path).cloned()
+                };
                 let is_active = highlight_idx == Some(entry_idx);
                 let progress_ratio = if entry.kind == LibraryItemKind::SubFolder {
                     if entry.sub_total > 0 && entry.sub_completed > 0 {

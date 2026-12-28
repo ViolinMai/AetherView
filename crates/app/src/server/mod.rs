@@ -50,6 +50,7 @@ struct LibrarySnapshot {
 struct ServerState {
     image_engine: Arc<ImageEngine>,
     pdf_page_cache: Mutex<LruCache<String, Vec<u8>>>,
+    blurred_cover_cache: Mutex<LruCache<String, Vec<u8>>>,
     snapshot_cache: Mutex<Option<LibrarySnapshot>>,
     last_activity: Mutex<Instant>,
     write_lock: Mutex<()>,
@@ -61,9 +62,11 @@ impl ServerState {
         let cache = Arc::new(ImageCacheSystem::new(24, AppConfig::cache_dir_path()));
         let image_engine = Arc::new(ImageEngine::new(cache, cfg.max_image_dimension));
         let pdf_cap = NonZeroUsize::new(8).expect("non-zero pdf cache");
+        let blur_cap = NonZeroUsize::new(256).expect("non-zero blur cache");
         Self {
             image_engine,
             pdf_page_cache: Mutex::new(LruCache::new(pdf_cap)),
+            blurred_cover_cache: Mutex::new(LruCache::new(blur_cap)),
             snapshot_cache: Mutex::new(None),
             last_activity: Mutex::new(Instant::now()),
             write_lock: Mutex::new(()),
@@ -77,6 +80,7 @@ impl ServerState {
     fn sweep_idle_memory(&self, idle_after: Duration) {
         if self.last_activity.lock().elapsed() >= idle_after {
             self.pdf_page_cache.lock().clear();
+            self.blurred_cover_cache.lock().clear();
             *self.snapshot_cache.lock() = None;
             self.image_engine.cache.clear_ram_caches();
         }
@@ -791,6 +795,13 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                     .flatten();
                 Some((res.is_some(), json!({"ok": res.is_some(), "archived": res.unwrap_or(false)})))
             }
+            "/api/blur-unread" => {
+                let res = tokio::task::spawn_blocking(move || handle_blur_unread_post(&body, &st))
+                    .await
+                    .ok()
+                    .flatten();
+                Some((res.is_some(), json!({"ok": res.is_some(), "blur_unread": res.unwrap_or(false)})))
+            }
             "/api/favorite" => {
                 let res = tokio::task::spawn_blocking(move || handle_favorite_post(&body, &st))
                     .await
@@ -873,11 +884,16 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
 
         if let Some(sid) = path_only.strip_prefix("/api/cover/") {
             let sid = sid.to_string();
+            let blur = query
+                .get("blur")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
             let st = state.clone();
-            let bytes = tokio::task::spawn_blocking(move || render_series_poster_jpeg(&sid, &st))
-                .await
-                .ok()
-                .flatten();
+            let bytes =
+                tokio::task::spawn_blocking(move || render_series_poster_jpeg(&sid, blur, &st))
+                    .await
+                    .ok()
+                    .flatten();
             if let Some(data) = bytes {
                 write_response(
                     &mut stream,
@@ -919,9 +935,13 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
             if let Some((sid, ch_enc)) = rest.split_once('/') {
                 let sid = sid.to_string();
                 let ch_key = percent_decode(ch_enc);
+                let blur = query
+                    .get("blur")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
                 let st = state.clone();
                 let bytes = tokio::task::spawn_blocking(move || {
-                    render_chapter_cover_jpeg(&sid, &ch_key, &st)
+                    render_chapter_cover_jpeg(&sid, &ch_key, blur, &st)
                 })
                 .await
                 .ok()
@@ -1455,6 +1475,10 @@ fn build_home_json(state: &ServerState) -> Value {
 
     json!({
         "accent_hex": accent_hex,
+        "default_grid_filter": match snap.cfg.default_grid_filter {
+            aether_core::DefaultGridFilter::All => "all",
+            aether_core::DefaultGridFilter::Unread => "unread",
+        },
         "sync_version": compute_sync_version(),
         "home_bg": home_bg,
         "reading_now": reading_now,
@@ -1566,6 +1590,11 @@ fn build_series_json(sid: &str, state: &ServerState) -> Option<Value> {
         "parent_id": parent_id,
         "name": name,
         "is_favorite": snap.favorites.contains(&fk),
+        "default_grid_filter": match snap.cfg.default_grid_filter {
+            aether_core::DefaultGridFilter::All => "all",
+            aether_core::DefaultGridFilter::Unread => "unread",
+        },
+        "blur_unread": snap.cfg.is_folder_blur_unread(&dir),
         "completed_count": completed_count,
         "total_chapters": total_chapters,
         "resume_key": resume_key,
@@ -1706,7 +1735,13 @@ fn build_series_zip_bundle(
     Some((tmp_zip, dl_name))
 }
 
-fn render_series_poster_jpeg(sid: &str, state: &ServerState) -> Option<Vec<u8>> {
+fn render_series_poster_jpeg(sid: &str, blur: bool, state: &ServerState) -> Option<Vec<u8>> {
+    let cache_key = format!("s:{sid}");
+    if blur {
+        if let Some(hit) = state.blurred_cover_cache.lock().get(&cache_key).cloned() {
+            return Some(hit);
+        }
+    }
     let snap = state.snapshot();
     let (dir, _) = resolve_folder_by_sid(sid, &snap)?;
     let custom_poster = snap
@@ -1717,10 +1752,29 @@ fn render_series_poster_jpeg(sid: &str, state: &ServerState) -> Option<Vec<u8>> 
     let entries = scan_library_entries(&dir, &snap.cfg, &snap.tracker);
     let (w, h, raw) =
         decode_manga_poster_cached(&dir, custom_poster, &entries, &state.image_engine)?;
-    encode_rgba_jpeg(w, h, &raw, 82)
+    if blur {
+        let (bw, bh, braw) =
+            aether_image::prepare_blurred_card_cover_rgba(w, h, &raw, 120, 168, 0.0, [24, 24, 28]);
+        let jpeg = encode_rgba_jpeg(bw, bh, &braw, 72)?;
+        state.blurred_cover_cache.lock().put(cache_key, jpeg.clone());
+        Some(jpeg)
+    } else {
+        encode_rgba_jpeg(w, h, &raw, 82)
+    }
 }
 
-fn render_chapter_cover_jpeg(sid: &str, ch_key: &str, state: &ServerState) -> Option<Vec<u8>> {
+fn render_chapter_cover_jpeg(
+    sid: &str,
+    ch_key: &str,
+    blur: bool,
+    state: &ServerState,
+) -> Option<Vec<u8>> {
+    let cache_key = format!("ch:{sid}:{ch_key}");
+    if blur {
+        if let Some(hit) = state.blurred_cover_cache.lock().get(&cache_key).cloned() {
+            return Some(hit);
+        }
+    }
     let snap = state.snapshot();
     if let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) {
         if let Some(fp) = safe_chapter_join(&dir, ch_key) {
@@ -1729,6 +1783,17 @@ fn render_chapter_cover_jpeg(sid: &str, ch_key: &str, state: &ServerState) -> Op
                     decode_library_cover_cached(&fp, kind, &state.image_engine)
                 {
                     let _ = ensure_history_thumb_jpeg(&fp, kind, &state.image_engine);
+                    if blur {
+                        let (bw, bh, braw) = aether_image::prepare_blurred_card_cover_rgba(
+                            w, h, &raw, 120, 168, 0.0, [24, 24, 28],
+                        );
+                        let jpeg = encode_rgba_jpeg(bw, bh, &braw, 72)?;
+                        state
+                            .blurred_cover_cache
+                            .lock()
+                            .put(cache_key, jpeg.clone());
+                        return Some(jpeg);
+                    }
                     return encode_rgba_jpeg(w, h, &raw, 80);
                 }
             }
@@ -1736,7 +1801,24 @@ fn render_chapter_cover_jpeg(sid: &str, ch_key: &str, state: &ServerState) -> Op
     }
     if let Some(entry) = snap.tracker.history.iter().find(|h| h.chapter_key == ch_key) {
         if let Some(tf) = &entry.thumb_file {
-            return fs::read(LibraryTracker::history_thumbs_dir().join(tf)).ok();
+            let data = fs::read(LibraryTracker::history_thumbs_dir().join(tf)).ok()?;
+            if blur {
+                let img = image::load_from_memory(&data).ok()?.to_rgba8();
+                let (w, h) = img.dimensions();
+                let (bw, bh, braw) = aether_image::prepare_blurred_card_cover_rgba(
+                    w,
+                    h,
+                    img.as_raw(),
+                    120,
+                    168,
+                    0.0,
+                    [24, 24, 28],
+                );
+                let jpeg = encode_rgba_jpeg(bw, bh, &braw, 72)?;
+                state.blurred_cover_cache.lock().put(cache_key, jpeg.clone());
+                return Some(jpeg);
+            }
+            return Some(data);
         }
     }
     None
@@ -1891,6 +1973,33 @@ fn handle_progress_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
     sync_chapter_progress_to_find(&fp, page, total_pages, is_done, ts);
     state.invalidate_snapshot();
     true
+}
+
+fn handle_blur_unread_post(body: &[u8], state: &ServerState) -> Option<bool> {
+    let val = serde_json::from_slice::<Value>(body).ok()?;
+    let sid = val.get("series_id").and_then(Value::as_str)?;
+    let _guard = state.write_lock.lock();
+    let snap = state.snapshot();
+    let (mut cur_dir, mut parent_id) = resolve_folder_by_sid(sid, &snap)?;
+    // Walk up to top-level work dir so nested subfolders share the work's blur state.
+    let mut guard_hops = 0;
+    while let Some(pid) = parent_id {
+        if guard_hops >= 8 {
+            break;
+        }
+        if let Some((pdir, next_pid)) = resolve_folder_by_sid(&pid, &snap) {
+            cur_dir = pdir;
+            parent_id = next_pid;
+            guard_hops += 1;
+        } else {
+            break;
+        }
+    }
+    let mut cfg = AppConfig::load();
+    let now_blurred = cfg.toggle_folder_blur_unread(&cur_dir);
+    let _ = cfg.save();
+    state.invalidate_snapshot();
+    Some(now_blurred)
 }
 
 fn handle_archive_post(body: &[u8], state: &ServerState) -> Option<bool> {

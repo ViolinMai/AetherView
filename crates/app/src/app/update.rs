@@ -254,10 +254,14 @@ impl AetherApp {
                     if was_init {
                         self.tracker = aether_core::LibraryTracker::load();
                         self.reload_find_sync_and_catalog();
+                        let t_home = self.schedule_home_tracked_covers();
                         if self.content_type == ActiveContentType::Library {
                             self.refresh_library_progress();
+                            self.last_scheduled_lib_range = None;
+                            let t_lib = self.schedule_library_covers_for_visible();
+                            return Task::batch([t_home, t_lib]);
                         }
-                        return self.schedule_home_tracked_covers();
+                        return t_home;
                     }
                 }
                 Task::none()
@@ -731,7 +735,7 @@ impl AetherApp {
                         let _ = self.tracker.save();
                         self.status_message = "Series tracking enabled ★".into();
                     } else {
-                        self.library_filter_mode = super::messages::LibraryFilterMode::All;
+                        self.library_filter_mode = self.default_library_filter_mode();
                         let _ = self.tracker.save();
                         self.status_message = "Series tracking paused".into();
                     }
@@ -761,6 +765,7 @@ impl AetherApp {
                         item.completed = completed;
                     }
                     self.recompute_filtered_library_indices();
+                    return self.schedule_library_covers_for_visible();
                 }
                 Task::none()
             }
@@ -770,6 +775,32 @@ impl AetherApp {
                 self.library_scroll_y = 0.0;
                 self.library_wheel_target_y = None;
                 self.schedule_library_covers_for_visible()
+            }
+            Message::SetDefaultGridFilter(mode) => {
+                self.config.default_grid_filter = mode;
+                let _ = self.config.save();
+                if self.content_type == ActiveContentType::Library {
+                    self.library_filter_mode = self.default_library_filter_mode();
+                    self.recompute_filtered_library_indices();
+                    self.library_scroll_y = 0.0;
+                    self.library_wheel_target_y = None;
+                    return self.schedule_library_covers_for_visible();
+                }
+                Task::none()
+            }
+            Message::ToggleBlurUnreadCurrentFolder => {
+                if let Some(target) = self.blur_toggle_target_dir() {
+                    let now_on = self.config.toggle_folder_blur_unread(&target);
+                    let _ = self.config.save();
+                    self.status_message = if now_on {
+                        "Blurring unread posters for this series".into()
+                    } else {
+                        "Unblurred unread posters for this series".into()
+                    };
+                    self.last_scheduled_lib_range = None;
+                    return self.schedule_library_covers_for_visible();
+                }
+                Task::none()
             }
             Message::OpenLibraryItem(idx) => {
                 self.context_menu = None;
@@ -901,7 +932,8 @@ impl AetherApp {
             } => {
                 self.context_menu = None;
                 self.mark_chapter_indices_read(&[entry_index], completed);
-                Task::none()
+                self.last_scheduled_lib_range = None;
+                self.schedule_library_covers_for_visible()
             }
             Message::ContextMarkPathRead {
                 folder_path,
@@ -968,7 +1000,8 @@ impl AetherApp {
                 let mut indices: Vec<usize> = self.library_selected.iter().copied().collect();
                 indices.sort_unstable();
                 self.mark_chapter_indices_read(&indices, completed);
-                Task::none()
+                self.last_scheduled_lib_range = None;
+                self.schedule_library_covers_for_visible()
             }
             Message::ContextDeleteChapters(paths) => {
                 self.context_menu = None;
@@ -1102,8 +1135,20 @@ impl AetherApp {
                 self.library_covers.put(path, (width, height, handle));
                 Task::none()
             }
+            Message::LibraryBlurredCoverReady {
+                path,
+                width,
+                height,
+                rgba,
+            } => {
+                self.library_inflight_blurred.remove(&path);
+                let handle = iced::widget::image::Handle::from_rgba(width, height, rgba);
+                self.library_blurred_covers.put(path, (width, height, handle));
+                Task::none()
+            }
             Message::LibraryCoverFailed(path) => {
                 self.library_inflight_covers.remove(&path);
+                self.library_inflight_blurred.remove(&path);
                 self.library_failed_covers.insert(path);
                 self.last_scheduled_lib_range = None;
                 Task::none()

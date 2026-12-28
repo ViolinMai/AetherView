@@ -3,13 +3,16 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>AetherView Reader</title>
 <style>
-:root{--bg:#000;--side:#18181b;--card:#242428;--hover:#303034;--sel:#404046;--text:#fff;--muted:#94949a;--accent:#0a84ff;--green:#30d158;--orange:#ff9f0a;--r:12px}
+:root{color-scheme:dark;--bg:#000;--side:#18181b;--card:#242428;--hover:#303034;--sel:#404046;--text:#fff;--muted:#94949a;--accent:#0a84ff;--green:#30d158;--orange:#ff9f0a;--r:12px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;min-height:100vh;direction:ltr;overflow-x:hidden}
+body.pseudo-fs{overflow:hidden}
 a{color:inherit;text-decoration:none}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .app{display:flex;min-height:100vh}
@@ -66,28 +69,40 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 .more{width:32px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:18px;font-weight:700;flex-shrink:0}
 .more:hover{background:var(--hover);color:var(--text)}
 .search-in{width:100%;max-width:480px;background:#1c1c1e;color:var(--text);border:0;border-radius:10px;padding:12px 15px;font-size:15px;outline:none;margin-bottom:20px}
-.head-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+.head-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .head-bar h1{margin:0;flex:1;min-width:160px}
-.pill{background:#1c1c1e;padding:9px 15px;border-radius:9px;font-size:13px;font-weight:500;color:var(--text)}
+.sub-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:18px}
+.sub-bar .stats{margin-left:auto;font-size:13px;color:var(--muted)}
+.pill{background:#1c1c1e;padding:9px 14px;border-radius:9px;font-size:13px;font-weight:500;color:var(--text);white-space:nowrap}
+.pill.sm{padding:6px 12px;font-size:12px}
 .pill:hover{background:var(--hover)}
 .pill.acc{color:var(--accent)}
-.pill.on{background:var(--sel)}
-.back{width:36px;height:36px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:20px;background:#1c1c1e}
+.pill.on{background:var(--sel);color:var(--text)}
+.pill.on.acc{color:var(--accent)}
+.back{width:36px;height:36px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:20px;background:#1c1c1e;flex-shrink:0}
 .back:hover{background:var(--hover)}
 .hist-row{display:flex;align-items:center;gap:14px;padding:8px;border-radius:var(--r);width:100%;text-align:left}
 .hist-row:hover{background:rgba(255,255,255,.065)}
 .hist-thumb{width:60px;height:86px;border-radius:8px;object-fit:cover;background:#1c1c1e;flex-shrink:0}
 .tag-del{font-size:11px;color:var(--orange);background:rgba(255,159,10,.16);padding:3px 8px;border-radius:6px;font-weight:600;flex-shrink:0}
 .empty{background:#1c1c1e;border-radius:var(--r);padding:44px 24px;text-align:center;color:var(--muted);font-size:15px}
+.empty .pill{margin-top:14px}
 /* Modal / Action Sheet */
-.backdrop{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:120;display:flex;align-items:center;justify-content:center;padding:16px}
-.sheet{background:#1e1e22;border-radius:16px;width:100%;max-width:380px;padding:16px;display:flex;flex-direction:column;gap:8px;box-shadow:0 16px 48px rgba(0,0,0,.75)}
+.backdrop{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:160;display:flex;align-items:center;justify-content:center;padding:16px}
+.sheet{background:#1e1e22;border-radius:16px;width:100%;max-width:400px;padding:16px;display:flex;flex-direction:column;gap:8px;box-shadow:0 16px 48px rgba(0,0,0,.75);max-height:90dvh;overflow-y:auto}
 .sheet-title{font-size:16px;font-weight:700;padding:4px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:ltr;unicode-bidi:isolate;text-align:left}
 .sheet-sub{font-size:12px;color:var(--muted);padding:0 8px 6px;text-align:left}
 .sheet-btn{width:100%;text-align:left;padding:12px 14px;border-radius:10px;background:#2c2c30;font-size:14px;font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:8px}
 .sheet-btn:hover{background:#3a3a40}
 .sheet-btn.danger{color:#ff6961}
 .sheet-btn.acc{color:var(--accent)}
+.help-row{display:flex;gap:12px;align-items:flex-start;padding:9px 11px;border-radius:10px;background:#27272b;font-size:13px}
+.help-ico{font-size:17px;width:24px;text-align:center;flex-shrink:0}
+.help-lbl{font-weight:700;color:#fff;margin-bottom:2px}
+.help-desc{color:var(--muted);font-size:12px;line-height:1.4}
+/* Toast */
+.av-toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 112px);transform:translateX(-50%);background:rgba(28,28,32,.95);color:#fff;padding:9px 18px;border-radius:20px;font-size:13px;font-weight:600;z-index:200;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.6);opacity:1;transition:opacity .26s ease}
+.av-toast.fade{opacity:0}
 /* Clipped Workspace Slide Animations (never overlap sidebar!) */
 @keyframes avSlideUp{from{opacity:.55;transform:translate3d(0,32px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
 @keyframes avSlideDown{from{opacity:.55;transform:translate3d(0,-32px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
@@ -98,20 +113,25 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 .anim-left{animation:avSlideLeft .22s cubic-bezier(.22,1,.36,1)}
 .anim-right{animation:avSlideRight .22s cubic-bezier(.22,1,.36,1)}
 /* Reader HUD — smooth gradient dimming scrims locked to viewport */
-.rhud-top,.rhud-bot{position:fixed;left:0;right:0;z-index:95;display:flex;align-items:center;justify-content:space-between;gap:10px;transition:transform .2s ease,opacity .2s ease;pointer-events:auto;will-change:transform}
-.rhud-top{top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) 16px 28px;background:linear-gradient(to bottom,rgba(0,0,0,.86),rgba(0,0,0,.46) 58%,rgba(0,0,0,0));transform:translate3d(0,0,0)}
-.rhud-bot{bottom:0;flex-direction:column;gap:8px;padding:24px 16px calc(env(safe-area-inset-bottom,0px) + 12px);background:linear-gradient(to top,rgba(0,0,0,.88),rgba(0,0,0,.52) 60%,rgba(0,0,0,0));transform:translate3d(0,0,0)}
-.rhud-bot-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%}
+.rhud-top,.rhud-bot{position:fixed;left:0;right:0;z-index:95;display:flex;align-items:center;justify-content:space-between;gap:8px;transition:transform .2s ease,opacity .2s ease;pointer-events:auto;will-change:transform}
+.rhud-top{top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 28px;padding-left:max(14px,env(safe-area-inset-left,0px));padding-right:max(14px,env(safe-area-inset-right,0px));background:linear-gradient(to bottom,rgba(0,0,0,.86),rgba(0,0,0,.46) 58%,rgba(0,0,0,0));transform:translate3d(0,0,0)}
+.rhud-bot{bottom:0;flex-direction:column;gap:8px;padding:24px 14px calc(env(safe-area-inset-bottom,0px) + 12px);padding-left:max(14px,env(safe-area-inset-left,0px));padding-right:max(14px,env(safe-area-inset-right,0px));background:linear-gradient(to top,rgba(0,0,0,.88),rgba(0,0,0,.52) 60%,rgba(0,0,0,0));transform:translate3d(0,0,0)}
+.rhud-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;flex-wrap:nowrap}
 .rhud-top.hide{transform:translate3d(0,-100%,0);opacity:0;pointer-events:none}
 .rhud-bot.hide{transform:translate3d(0,100%,0);opacity:0;pointer-events:none}
-.rscrub{width:100%;height:4px;accent-color:var(--accent);cursor:pointer;margin:0}
-.rbtn{background:rgba(255,255,255,.14);color:#fff;padding:7px 12px;border-radius:9px;font-size:13px;font-weight:500;backdrop-filter:blur(8px);white-space:nowrap}
+.rhud-title{flex:1 1 auto;min-width:0;text-align:center;font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:isolate}
+.rhud-btns{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.rscrub{width:100%;height:6px;accent-color:var(--accent);cursor:pointer;margin:0}
+.rscrub.rtl{direction:rtl}
+.rbtn{background:rgba(255,255,255,.14);color:#fff;padding:7px 11px;border-radius:9px;font-size:12px;font-weight:600;backdrop-filter:blur(8px);white-space:nowrap;flex-shrink:0}
 .rbtn:hover{background:rgba(255,255,255,.24)}
 .rbtn:disabled{opacity:.35}
-/* Scroll Mode: layout-width zoom with ZERO image CSS transitions (zero flash, zero jump!) */
+.rbtn.act{background:rgba(10,132,255,.65)}
+/* Scroll Mode: ZERO squish, aspect-ratio preserved, two-phase GPU pinch! */
 .rscroll-vp{position:fixed;inset:0;height:100dvh;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;background:#000;z-index:60;touch-action:pan-y pan-x}
-.rscroll-doc{width:960px;max-width:100vw;min-height:100%;background:#000;padding:0;margin:0 auto}
-.rscroll-doc img{display:block;width:100%;height:auto;min-height:320px;margin:0;background:#09090a;user-select:none;-webkit-user-drag:none}
+.rscroll-doc{width:960px;max-width:none;min-height:100%;background:#000;padding:0;margin:0 auto;transform-origin:0 0}
+.rscroll-doc img{display:block;width:100%;height:auto;margin:0;background:#09090a;user-select:none;-webkit-user-drag:none}
+.rscroll-doc img.rscroll-img-pending{min-height:460px}
 /* End-of-Chapter Footer */
 .eoc{max-width:680px;margin:0 auto;padding:44px 20px 120px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:14px}
 .eoc-title{font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
@@ -122,9 +142,17 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 .eoc-btn.primary{background:var(--accent);color:#fff}
 .eoc-btn:disabled{opacity:.35}
 .rpaged-eoc{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 92px);z-index:96;display:flex;gap:10px;padding:8px 10px;border-radius:14px;background:rgba(24,24,27,.94);backdrop-filter:blur(12px)}
-/* Paged Mode */
-.rpaged{position:fixed;inset:0;z-index:60;background:#000;overflow:hidden;touch-action:none;display:flex;align-items:center;justify-content:center;user-select:none}
-.rpaged img{max-width:100vw;max-height:100vh;width:auto;height:auto;object-fit:contain;display:block;transform-origin:center center;will-change:transform;-webkit-user-drag:none;pointer-events:none}
+/* Paged Mode: 3-slot GPU sliding track ported from manga-viewer.js */
+.rpaged-root{position:fixed;inset:0;height:100dvh;background:#000;z-index:60;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+.rpaged-track{display:flex;width:300%;height:100%;transform:translate3d(-33.3333%,0,0);transition:transform .26s cubic-bezier(.25,.46,.45,.94);will-change:transform}
+.rpaged-track.no-trans{transition:none}
+.rpaged-slot{flex:0 0 33.3333%;width:33.3333%;height:100%;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
+.rpaged-zoom{width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:0;transform-origin:center center;transform:translate3d(0,0,0) scale(1);transition:transform .24s cubic-bezier(.25,.46,.45,.94);will-change:transform}
+.rpaged-zoom.no-trans{transition:none!important}
+.rpaged-zoom.spread.rtl{flex-direction:row-reverse}
+.rpaged-zoom img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block;pointer-events:none;-webkit-user-drag:none}
+.rpaged-zoom.spread img{max-width:50%;max-height:100%;height:100%;width:auto}
+.rpaged-zoom.spread .blank-half{height:100%;flex:0 0 50%;max-width:50%}
 @media(max-width:760px){
   .app{flex-direction:column}
   .side{width:100%;height:auto;position:sticky;top:0;z-index:25;flex-direction:row;align-items:center;padding:10px 12px;background:rgba(24,24,27,.96);backdrop-filter:blur(12px);border-right:0;border-bottom:1px solid #2c2c30;gap:10px;flex-wrap:wrap}
@@ -138,6 +166,7 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
   h1{font-size:26px}
   .hcard-wrap{width:100%}
   .pgrid{grid-template-columns:repeat(auto-fill,minmax(144px,1fr));gap:14px}
+  .rbtn{padding:6px 9px;font-size:11px}
 }
 </style>
 </head>
@@ -171,8 +200,12 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 const S={
   sec:localStorage.getItem('av_sec')||'manga',
   tab:'home', home:null, series:null, q:'', hq:'',
+  gridFilter:'all',
   reader:null,
+  readerAC:null,
   mode:localStorage.getItem('av_mode')||'scroll',
+  dir:localStorage.getItem('av_dir')||'rtl',
+  spreadPref:localStorage.getItem('av_spread')||'single',
   fitMode:localStorage.getItem('av_fit')||'fit',
   hFit:false,
   scrollZoom:1,
@@ -180,11 +213,15 @@ const S={
   hud:true, navSeq:0, selMode:false, selKeys:new Set(),
   savedScrollY:0,
   pz:{scale:1,tx:0,ty:0},
+  slots:[], slotIdx:0, readingPage:0,
+  momentumId:0, bounceId:0,
   lastTouchTs:0,
   pendingAnim:'',
   syncVer:0,
   io:null,
-  preloadImgs:new Map()
+  preloadImgs:new Map(),
+  toastTimer:0,
+  isPseudoFs:false
 };
 const TAB_ORDER={home:0,favorites:1,all:2,search:3,history:4,archive:5};
 const $=id=>document.getElementById(id);
@@ -202,6 +239,20 @@ function detectClientDevice(){
   return 'Web';
 }
 const CLIENT_DEVICE=detectClientDevice();
+
+function showToast(msg){
+  const old=document.querySelector('.av-toast');
+  if(old) old.remove();
+  clearTimeout(S.toastTimer);
+  const el=document.createElement('div');
+  el.className='av-toast';
+  el.textContent=msg;
+  document.body.appendChild(el);
+  S.toastTimer=setTimeout(()=>{
+    el.classList.add('fade');
+    setTimeout(()=>el.remove(),280);
+  },1600);
+}
 
 function applyAccent(hex){if(hex)document.documentElement.style.setProperty('--accent',hex);}
 function applyHomeBg(){
@@ -290,8 +341,9 @@ async function refreshHome(){
     applyHomeBg();
   }catch(_){}
 }
-async function openSeries(id,animDir,fromPop){
+async function openSeries(id,animDir,fromPop,preserveFilter){
   const seq=++S.navSeq;
+  const sameSeries=S.series && S.series.id===id;
   triggerViewAnim(animDir||'right');
   S.tab='series'; S.selMode=false; S.selKeys.clear(); setActiveNav('all');
   applyHomeBg();
@@ -299,8 +351,26 @@ async function openSeries(id,animDir,fromPop){
   const r=await fetch('/api/series/'+encodeURIComponent(id));
   if(seq!==S.navSeq) return;
   S.series=await r.json();
+  if(!preserveFilter && !sameSeries){
+    S.gridFilter=S.series.default_grid_filter || (S.home&&S.home.default_grid_filter) || 'all';
+  }
   render();
-  window.scrollTo(0,0);
+  if(!preserveFilter && !sameSeries) window.scrollTo(0,0);
+}
+function setGridFilter(f){
+  S.gridFilter=(f==='unread')?'unread':'all';
+  render();
+}
+async function toggleBlurUnread(sid){
+  try{
+    const r=await fetch('/api/blur-unread',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:sid})});
+    const d=await r.json();
+    if(d&&d.ok&&S.series&&S.series.id===sid){
+      S.series.blur_unread=!!d.blur_unread;
+      showToast(d.blur_unread?'Unread posters blurred':'Unread posters unblurred');
+      render();
+    }
+  }catch(_){}
 }
 function render(){
   const v=$('view');
@@ -395,6 +465,10 @@ function render(){
     v.innerHTML=`<h1>History</h1><input id="hin" class="search-in" placeholder="Search history…" value="${esc(S.hq)}" oninput="S.hq=this.value;renderHistoryList()"><div id="hlist">${buildHistoryHtml()}</div>`;
   } else if(S.tab==='series' && S.series){
     const s=S.series;
+    const allCh=s.chapters||[];
+    const unreadChCount=allCh.filter(c=>!c.completed).length;
+    const shownCh=S.gridFilter==='unread'?allCh.filter(c=>!c.completed):allCh;
+    const blurUnread=!!s.blur_unread;
     const backAction=s.parent_id?`openSeries('${esc(s.parent_id)}','left')`:`go('home')`;
     let h=`<div class="head-bar"><button class="back" onclick="${backAction}">‹</button><h1>${esc(s.name)}</h1>`;
     if(S.selMode){
@@ -405,43 +479,55 @@ function render(){
     } else {
       if(s.resume_key) h+=`<button class="pill acc" onclick="openReader('${esc(s.id)}','${esc(s.resume_key)}')">Resume</button>`;
       h+=`<button class="pill" onclick="S.selMode=true;S.selKeys.clear();render()">Select</button>`;
+      h+=`<button class="pill ${blurUnread?'on acc':''}" onclick="toggleBlurUnread('${esc(s.id)}')">${blurUnread?'Unblur':'Blur Unread'}</button>`;
       h+=`<button class="pill" onclick="openDownloadSheet('${esc(s.id)}','${esc(s.name)}')">Download</button>`;
       h+=`<button class="pill" onclick="openSeriesMenu('${esc(s.id)}','${esc(s.name)}',${s.is_favorite?1:0},0)">⋯</button>`;
     }
-    h+=`</div><div class="hsub" style="margin-bottom:18px">${s.completed_count}/${s.total_chapters} read</div><div class="pgrid">`;
-    for(const ch of s.chapters){
-      if(ch.is_folder){
-        const cov=`/api/cover/${esc(ch.sub_series_id)}`;
-        const sub=ch.sub_total>0?`${ch.sub_completed}/${ch.sub_total} read`:'Folder';
-        h+=`<div class="pcard">
-          <button style="text-align:left;width:100%" onclick="openSeries('${esc(ch.sub_series_id)}','right')">
-            <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'')}</div>
+    h+=`</div>`;
+    h+=`<div class="sub-bar">
+      <button class="pill sm ${S.gridFilter==='all'?'on':''}" onclick="setGridFilter('all')">All</button>
+      <button class="pill sm ${S.gridFilter==='unread'?'on':''}" onclick="setGridFilter('unread')">Unread ${unreadChCount}</button>
+      <span class="stats">${shownCh.length} of ${allCh.length} shown · ${s.completed_count}/${s.total_chapters} read</span>
+    </div>`;
+    if(!shownCh.length){
+      h+=`<div class="empty">${S.gridFilter==='unread'?'All chapters are read!<div><button class="pill acc" onclick="setGridFilter(\'all\')">Show All Chapters</button></div>':'No chapters found.'}</div>`;
+    } else {
+      h+='<div class="pgrid">';
+      for(const ch of shownCh){
+        const useBlur=blurUnread && !ch.completed;
+        if(ch.is_folder){
+          const cov=`/api/cover/${esc(ch.sub_series_id)}${useBlur?'?blur=1':''}`;
+          const sub=ch.sub_total>0?`${ch.sub_completed}/${ch.sub_total} read`:'Folder';
+          h+=`<div class="pcard">
+            <button style="text-align:left;width:100%" onclick="openSeries('${esc(ch.sub_series_id)}','right')">
+              <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'')}</div>
+              <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
+            </button>
+            <div class="pmeta"><span class="${ch.completed?'pmeta-done':''}">${esc(ch.completed?'✓ '+sub:sub)}</span><button class="more" onclick="openSeries('${esc(ch.sub_series_id)}','right')">›</button></div>
+          </div>`;
+          continue;
+        }
+        const cov=`/api/chapter-cover/${esc(s.id)}/${encodeURIComponent(ch.key)}${useBlur?'?blur=1':''}`;
+        const isSel=S.selKeys.has(ch.key);
+        const badge=ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'');
+        const selDot=S.selMode?`<div class="seldot ${isSel?'on':''}">${isSel?'✓':''}</div>`:'';
+        const newB=(ch.is_new&&!ch.completed)?'<div class="cbadge">NEW</div>':'';
+        const starB=ch.is_favorite?'<div class="star">★</div>':'';
+        const rawSub=[ch.chapter_badge,fmtSz(ch.size_bytes),ch.pages?ch.pages+'p':''].filter(Boolean).join(' · ')||(ch.completed?'Read':'');
+        const subHtml=ch.completed?`<span class="pmeta-done">✓ Read</span>`:`<span>${esc(rawSub)}</span>`;
+        const tapAction=S.selMode
+          ? `toggleSel('${esc(ch.key)}')`
+          : `openReader('${esc(s.id)}','${esc(ch.key)}')`;
+        h+=`<div class="pcard ${isSel?'selected':''}">
+          <button style="text-align:left;width:100%" onclick="${tapAction}">
+            <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${newB}${starB}${badge}${selDot}</div>
             <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
           </button>
-          <div class="pmeta"><span class="${ch.completed?'pmeta-done':''}">${esc(ch.completed?'✓ '+sub:sub)}</span><button class="more" onclick="openSeries('${esc(ch.sub_series_id)}','right')">›</button></div>
+          <div class="pmeta">${subHtml}<button class="more" onclick="openChapterMenu('${esc(s.id)}','${esc(ch.key)}','${esc(ch.title)}',${ch.completed?1:0},${ch.is_favorite?1:0})">⋯</button></div>
         </div>`;
-        continue;
       }
-      const cov=`/api/chapter-cover/${esc(s.id)}/${encodeURIComponent(ch.key)}`;
-      const isSel=S.selKeys.has(ch.key);
-      const badge=ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'');
-      const selDot=S.selMode?`<div class="seldot ${isSel?'on':''}">${isSel?'✓':''}</div>`:'';
-      const newB=(ch.is_new&&!ch.completed)?'<div class="cbadge">NEW</div>':'';
-      const starB=ch.is_favorite?'<div class="star">★</div>':'';
-      const rawSub=[ch.chapter_badge,fmtSz(ch.size_bytes),ch.pages?ch.pages+'p':''].filter(Boolean).join(' · ')||(ch.completed?'Read':'');
-      const subHtml=ch.completed?`<span class="pmeta-done">✓ Read</span>`:`<span>${esc(rawSub)}</span>`;
-      const tapAction=S.selMode
-        ? `toggleSel('${esc(ch.key)}')`
-        : `openReader('${esc(s.id)}','${esc(ch.key)}')`;
-      h+=`<div class="pcard ${isSel?'selected':''}">
-        <button style="text-align:left;width:100%" onclick="${tapAction}">
-          <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${newB}${starB}${badge}${selDot}</div>
-          <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
-        </button>
-        <div class="pmeta">${subHtml}<button class="more" onclick="openChapterMenu('${esc(s.id)}','${esc(ch.key)}','${esc(ch.title)}',${ch.completed?1:0},${ch.is_favorite?1:0})">⋯</button></div>
-      </div>`;
+      h+='</div>';
     }
-    h+='</div>';
     v.innerHTML=h;
   }
   applyViewAnim();
@@ -489,7 +575,7 @@ async function bulkMark(completed){
   await fetch('/api/mark-read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:S.series.id,ch_keys:[...S.selKeys],completed,device:CLIENT_DEVICE})});
   S.selMode=false; S.selKeys.clear();
   await refreshHome();
-  await openSeries(S.series.id,'',true);
+  await openSeries(S.series.id,'',true,true);
 }
 
 /* Modals / Action Sheets */
@@ -521,13 +607,13 @@ async function markOne(sid,ckey,done){
   closeModal();
   await fetch('/api/mark-read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:sid,ch_keys:[ckey],completed:!!done,device:CLIENT_DEVICE})});
   await refreshHome();
-  if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true); else render();
+  if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true,true); else render();
 }
 async function toggleFav(sid,ckey){
   closeModal();
   await fetch('/api/favorite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:sid,ch_key:ckey||null})});
   await refreshHome();
-  if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true); else render();
+  if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true,true); else render();
 }
 async function toggleArchive(sid){
   closeModal();
@@ -539,14 +625,14 @@ async function hideItem(sid,ckey){
   closeModal();
   await fetch('/api/hide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:sid,ch_key:ckey||null,hidden:true})});
   await refreshHome();
-  if(ckey&&S.tab==='series'&&S.series) await openSeries(S.series.id,'',true); else go('home',true);
+  if(ckey&&S.tab==='series'&&S.series) await openSeries(S.series.id,'',true,true); else go('home',true);
 }
 async function deleteChapter(sid,ckey,title){
   if(!confirm(`Move "${title}" to Trash?`)) return;
   closeModal();
   await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:sid,ch_key:ckey})});
   await refreshHome();
-  if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true); else render();
+  if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true,true); else render();
 }
 async function openDownloadSheet(sid,name){
   $('modal-root').innerHTML=`<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet"><div class="sheet-title">Preparing download…</div></div></div>`;
@@ -566,8 +652,39 @@ async function openDownloadSheet(sid,name){
     <button class="sheet-btn" onclick="closeModal()">Close</button>
   </div></div>`;
 }
+function openReaderHelp(){
+  const isScroll=S.mode==='scroll';
+  const dirLbl=S.dir==='rtl'?'Right → Left (Manga)':'Left → Right';
+  const nextSide=S.dir==='rtl'?'Left':'Right';
+  const prevSide=S.dir==='rtl'?'Right':'Left';
+  const rows=isScroll?[
+    ['↕','Scroll','Swipe or wheel vertically to read continuously.'],
+    ['🤏','Pinch Zoom','Two-finger GPU pinch from 0.45× to 3.0× with zero squish or jump.'],
+    ['👆','Double Tap / Click','Toggle Fit / Full Width / 2.0× smoothly at the tapped spot.'],
+    ['☰','Single Tap','Show or hide the top and bottom controls.'],
+  ]:[
+    ['👆','Tap Zones',`${prevSide} 25%: Prev · Center 50%: Menu · ${nextSide} 25%: Next.`],
+    ['👋','Swipe','Slide horizontally to turn pages (1:1 finger tracking).'],
+    ['🤏','Pinch & Pan','Pinch 0.5×–4.0× at focal point. Drag to pan with inertia; pull past edge to turn page.'],
+    ['⚡','Double Tap','Zoom 2.0× at the tapped spot, or tap again to reset.'],
+    ['⌨','Keyboard','Arrows turn pages · Space next · +/- zoom · F fullscreen · Esc reset/close.'],
+  ];
+  $('modal-root').innerHTML=`<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet">
+    <div class="sheet-title">Reader Controls</div>
+    <div class="sheet-sub">${isScroll?'Scroll Mode':`Paged Mode · ${dirLbl} · ${effectiveSpread()?'Spread':'Single'}`}</div>
+    ${rows.map(r=>`<div class="help-row"><div class="help-ico">${r[0]}</div><div><div class="help-lbl">${r[1]}</div><div class="help-desc">${r[2]}</div></div></div>`).join('')}
+    <button class="sheet-btn acc" onclick="closeModal()">Got it</button>
+  </div></div>`;
+}
 
-/* Rock-Solid Manga Reader (Anchor-Preserving Layout-Width Zoom + Focal Pinch + Smooth Preload) */
+/* =====================================================================
+   Battle-Tested Web Reader Engine (ported from tokagemushi/manga-viewer)
+   - Per-session AbortController (zero listener leaks)
+   - Safari gesture* suppression
+   - Scroll Mode: aspect-ratio lock (zero squish) + two-phase GPU pinch
+   - Paged Mode: 3-slot sliding track, RTL/LTR, Spread, momentum inertia,
+     spring bounce-back, edge-overscroll page turn, fullscreen & help
+   ===================================================================== */
 let progTimer=null, scrollHandler=null;
 function sendProgress(beacon){
   if(!S.reader) return;
@@ -583,6 +700,19 @@ function sendProgress(beacon){
 function scheduleProgress(){clearTimeout(progTimer);progTimer=setTimeout(()=>sendProgress(false),600);}
 window.addEventListener('beforeunload',()=>sendProgress(true));
 
+function stopPagedMomentum(){
+  if(S.momentumId){cancelAnimationFrame(S.momentumId);S.momentumId=0;}
+  if(S.bounceId){cancelAnimationFrame(S.bounceId);S.bounceId=0;}
+}
+function teardownReaderListeners(){
+  stopPagedMomentum();
+  if(S.readerAC){try{S.readerAC.abort();}catch(_){} S.readerAC=null;}
+  if(scrollHandler){
+    const vp=$('rsc-vp');
+    if(vp) vp.removeEventListener('scroll',scrollHandler);
+    scrollHandler=null;
+  }
+}
 function releaseReaderImages(){
   if(S.io){S.io.disconnect();S.io=null;}
   if(S.preloadImgs){
@@ -594,11 +724,71 @@ function releaseReaderImages(){
     img.removeAttribute('src');
   });
 }
-function preloadPagedNeighbors(p){
+
+function toggleFullscreen(){
+  const root=$('reader-root');
+  const isReal=!!(document.fullscreenElement||document.webkitFullscreenElement);
+  if(isReal){
+    try{(document.exitFullscreen||document.webkitExitFullscreen).call(document);}catch(_){}
+    S.isPseudoFs=false;
+    document.body.classList.remove('pseudo-fs');
+    showToast('Exited fullscreen');
+    return;
+  }
+  if(S.isPseudoFs){
+    S.isPseudoFs=false;
+    document.body.classList.remove('pseudo-fs');
+    return;
+  }
+  const req=root.requestFullscreen||root.webkitRequestFullscreen;
+  if(req){
+    try{
+      const p=req.call(root);
+      if(p&&p.catch) p.catch(()=>{S.isPseudoFs=true;document.body.classList.add('pseudo-fs');});
+    }catch(_){S.isPseudoFs=true;document.body.classList.add('pseudo-fs');}
+  } else {
+    S.isPseudoFs=true;
+    document.body.classList.add('pseudo-fs');
+  }
+}
+
+/* Spread slot builder (firstPageSingle = true) */
+function effectiveSpread(){
+  if(S.spreadPref==='spread') return true;
+  if(S.spreadPref==='auto') return window.innerWidth>window.innerHeight && window.innerWidth>=900;
+  return false;
+}
+function buildSlots(pageCount){
+  const slots=[];
+  const useSpread=effectiveSpread();
+  if(!useSpread){
+    for(let i=0;i<pageCount;i++) slots.push({pages:[i],spread:false});
+    return slots;
+  }
+  if(pageCount>0) slots.push({pages:[0],spread:false});
+  for(let i=1;i<pageCount;i+=2){
+    if(i+1<pageCount) slots.push({pages:[i,i+1],spread:true});
+    else slots.push({pages:[i],spread:true});
+  }
+  return slots;
+}
+function findSlotForPage(pageIdx){
+  for(let i=0;i<S.slots.length;i++){
+    if(S.slots[i].pages.includes(pageIdx)) return i;
+  }
+  return 0;
+}
+
+function preloadPagedNeighbors(slotIdx){
   if(!S.reader || S.mode!=='paged') return;
   const r=S.reader;
   const enc=encodeURIComponent(r.key);
-  const want=new Set([p-2,p-1,p,p+1,p+2,p+3].filter(i=>i>=0 && i<r.page_count));
+  const want=new Set();
+  for(let s=slotIdx-2;s<=slotIdx+3;s++){
+    if(s>=0 && s<S.slots.length){
+      for(const p of S.slots[s].pages) want.add(p);
+    }
+  }
   for(const idx of want){
     if(!S.preloadImgs.has(idx)){
       const im=new Image();
@@ -608,9 +798,10 @@ function preloadPagedNeighbors(p){
     }
   }
   for(const [k,im] of [...S.preloadImgs.entries()]){
-    if(Math.abs(k-p)>4){im.src='';S.preloadImgs.delete(k);}
+    if(!want.has(k)){im.src='';S.preloadImgs.delete(k);}
   }
 }
+
 function warmScrollWindow(centerPage){
   if(S.isZooming) return;
   const sc=$('rsc');
@@ -624,21 +815,20 @@ function warmScrollWindow(centerPage){
         img.setAttribute('src',img.dataset.src);
       }
     } else if(dist>12 && img.getAttribute('src')){
-      if(img.offsetHeight>80) img.style.minHeight=img.offsetHeight+'px';
       img.src='';
       img.removeAttribute('src');
     }
   }
 }
 
-/* Anchor-preserving layout-width zoom for Scroll Mode (ZERO jump up/down, ZERO flash!) */
+/* Scroll Mode layout-width helpers */
 function scrollBaseWidth(vp){
   const vw=vp.clientWidth||window.innerWidth;
   if(S.hFit || S.fitMode==='full') return vw;
   if(S.fitMode==='wide') return Math.min(vw,1280);
   return Math.min(vw,960);
 }
-function applyScrollZoom(nextZoom,focusClientX,focusClientY){
+function commitScrollWidth(nextZoom,anchorImg,fracY,docX,startW,focusClientX,focusClientY){
   const vp=$('rsc-vp'), sc=$('rsc');
   if(!vp||!sc) return;
   const vw=vp.clientWidth||window.innerWidth;
@@ -649,7 +839,27 @@ function applyScrollZoom(nextZoom,focusClientX,focusClientY){
   nextZoom=Math.max(0.45,Math.min(3.0,nextZoom));
   const targetW=Math.max(180,Math.round(scrollBaseWidth(vp)*nextZoom));
 
-  // Snapshot exact anchor image + fractional offset BEFORE width change
+  S.isZooming=true;
+  S.scrollZoom=nextZoom;
+  sc.style.transition='none';
+  sc.style.transform='';
+  sc.style.transformOrigin='0 0';
+  sc.style.willChange='';
+  sc.style.width=targetW+'px';
+  vp.style.overflowX=(targetW>vw+2)?'auto':'hidden';
+
+  if(anchorImg){
+    vp.scrollTop=Math.max(0,anchorImg.offsetTop+fracY*anchorImg.offsetHeight-fy);
+  }
+  if(targetW>vw+2 && startW>0){
+    const newDocX=docX*(targetW/startW);
+    vp.scrollLeft=Math.max(0,Math.min(targetW-vw,newDocX-fx));
+  } else {
+    vp.scrollLeft=0;
+  }
+  requestAnimationFrame(()=>{S.isZooming=false;});
+}
+function snapshotScrollAnchor(vp,sc,fx,fy){
   const imgs=sc.querySelectorAll('img');
   const probeY=vp.scrollTop+fy;
   let anchorImg=imgs[0]||null;
@@ -657,43 +867,58 @@ function applyScrollZoom(nextZoom,focusClientX,focusClientY){
     if(imgs[i].offsetTop<=probeY) anchorImg=imgs[i]; else break;
   }
   const fracY=anchorImg?(probeY-anchorImg.offsetTop)/Math.max(1,anchorImg.offsetHeight):0;
-  const fracX=(vp.scrollLeft+fx)/Math.max(1,sc.offsetWidth||vw);
+  const rect=sc.getBoundingClientRect();
+  const docX=Math.max(0,Math.min(sc.offsetWidth||1,fx-rect.left));
+  const docY=Math.max(0,fy-rect.top);
+  return {anchorImg,fracY,docX,docY,startW:sc.offsetWidth||window.innerWidth};
+}
+function animateScrollZoom(targetZoom,fx,fy,forceHFit){
+  const vp=$('rsc-vp'), sc=$('rsc');
+  if(!vp||!sc) return;
+  const vw=vp.clientWidth||window.innerWidth;
+  const vh=vp.clientHeight||window.innerHeight;
+  fx=(fx==null)?vw/2:fx;
+  fy=(fy==null)?vh/2:fy;
+  const snap=snapshotScrollAnchor(vp,sc,fx,fy);
+  const prevBase=scrollBaseWidth(vp);
+  if(typeof forceHFit==='boolean') S.hFit=forceHFit;
+  const nextW=Math.max(180,Math.round(scrollBaseWidth(vp)*Math.max(0.45,Math.min(3.0,targetZoom))));
+  const scaleRatio=nextW/Math.max(1,snap.startW||prevBase);
 
   S.isZooming=true;
-  S.scrollZoom=nextZoom;
-  sc.style.width=targetW+'px';
-  sc.style.maxWidth='none';
-  vp.style.overflowX=(targetW>vw+2)?'auto':'hidden';
+  sc.style.transformOrigin=`${snap.docX}px ${snap.docY}px`;
+  sc.style.willChange='transform';
+  sc.style.transition='transform .18s cubic-bezier(.22,1,.36,1)';
+  sc.style.transform=`translate3d(0,0,0) scale(${scaleRatio})`;
 
-  // Restore exact anchor position synchronously in the same frame!
-  if(anchorImg){
-    vp.scrollTop=Math.max(0,anchorImg.offsetTop+fracY*anchorImg.offsetHeight-fy);
-  }
-  vp.scrollLeft=(targetW>vw+2)?Math.max(0,fracX*targetW-fx):0;
-  requestAnimationFrame(()=>{S.isZooming=false;});
-}
-function cycleFit(){
-  S.hFit=false;
-  S.fitMode=S.fitMode==='fit'?'wide':S.fitMode==='wide'?'full':'fit';
-  localStorage.setItem('av_fit',S.fitMode);
-  const btn=$('fit-btn');
-  if(btn) btn.textContent=S.fitMode==='fit'?'Fit':S.fitMode==='wide'?'Wide':'Full';
-  applyScrollZoom(1);
-}
-function toggleScrollDoubleTap(fx,fy){
-  const vp=$('rsc-vp'); if(!vp) return;
-  if(Math.abs(S.scrollZoom-1)>0.06){
-    S.hFit=true;
-    applyScrollZoom(1,fx,fy);
-  } else if(!S.hFit && vp.clientWidth>980){
-    S.hFit=true;
-    applyScrollZoom(1,fx,fy);
-  } else {
-    S.hFit=true;
-    applyScrollZoom(1.65,fx,fy);
-  }
+  let done=false;
+  const finish=()=>{
+    if(done) return; done=true;
+    commitScrollWidth(targetZoom,snap.anchorImg,snap.fracY,snap.docX,snap.startW,fx,fy);
+  };
+  sc.addEventListener('transitionend',finish,{once:true});
+  setTimeout(finish,220);
+
   const btn=$('fit-btn');
   if(btn) btn.textContent=S.hFit?'Fit W':S.fitMode==='fit'?'Fit':S.fitMode==='wide'?'Wide':'Full';
+}
+function cycleFit(){
+  const nextMode=S.fitMode==='fit'?'wide':S.fitMode==='wide'?'full':'fit';
+  S.fitMode=nextMode;
+  localStorage.setItem('av_fit',nextMode);
+  animateScrollZoom(1,null,null,false);
+}
+function toggleScrollDoubleTap(fx,fy){
+  const vp=$('rsc-vp'), sc=$('rsc');
+  if(!vp||!sc) return;
+  const vw=vp.clientWidth||window.innerWidth;
+  if(Math.abs(S.scrollZoom-1)>0.06){
+    animateScrollZoom(1,fx,fy,true);
+  } else if(!S.hFit && sc.offsetWidth<vw-16){
+    animateScrollZoom(1,fx,fy,true);
+  } else {
+    animateScrollZoom(2.0,fx,fy,true);
+  }
 }
 
 async function openReader(sid,key){
@@ -704,8 +929,10 @@ async function openReader(sid,key){
     S.savedScrollY=window.scrollY;
     pushAppHistory({type:'reader',sid,key});
   }
+  teardownReaderListeners();
   releaseReaderImages();
   S.reader={sid,key,...info,page:info.page||0};
+  S.readingPage=S.reader.page;
   S.hud=true;
   S.hFit=false;
   S.scrollZoom=1;
@@ -716,15 +943,14 @@ async function openReader(sid,key){
   applyHomeBg();
   renderReader();
 }
-function detachScrollHandler(){
-  const vp=$('rsc-vp');
-  if(scrollHandler && vp){vp.removeEventListener('scroll',scrollHandler);}
-  if(scrollHandler){window.removeEventListener('scroll',scrollHandler);scrollHandler=null;}
-}
 function closeReader(fromPop){
-  detachScrollHandler();
+  teardownReaderListeners();
   sendProgress(true);
   releaseReaderImages();
+  if(S.isPseudoFs){S.isPseudoFs=false;document.body.classList.remove('pseudo-fs');}
+  if(document.fullscreenElement||document.webkitFullscreenElement){
+    try{(document.exitFullscreen||document.webkitExitFullscreen).call(document);}catch(_){}
+  }
   S.reader=null;
   $('reader-root').innerHTML='';
   document.documentElement.style.overflow='';
@@ -734,21 +960,50 @@ function closeReader(fromPop){
   if(!fromPop && history.state && history.state.type==='reader'){try{history.back();}catch(_){}}
   triggerViewAnim('left');
   applyHomeBg();
-  refreshHome().then(()=>{if(S.series)openSeries(S.series.id,'left',true);else render();});
+  refreshHome().then(()=>{if(S.series)openSeries(S.series.id,'left',true,true);else render();});
 }
 function toggleHud(){S.hud=!S.hud;document.querySelectorAll('.rhud-top,.rhud-bot').forEach(el=>el.classList.toggle('hide',!S.hud));}
-function toggleMode(){S.mode=S.mode==='scroll'?'paged':'scroll';localStorage.setItem('av_mode',S.mode);S.pz={scale:1,tx:0,ty:0};S.scrollZoom=1;renderReader();}
+function toggleMode(){
+  S.mode=S.mode==='scroll'?'paged':'scroll';
+  localStorage.setItem('av_mode',S.mode);
+  S.pz={scale:1,tx:0,ty:0}; S.scrollZoom=1;
+  renderReader();
+}
+function toggleDirection(){
+  S.dir=S.dir==='rtl'?'ltr':'rtl';
+  localStorage.setItem('av_dir',S.dir);
+  showToast(S.dir==='rtl'?'Right-to-Left (Manga)':'Left-to-Right');
+  if(S.mode==='paged') renderReader();
+}
+function toggleSpread(){
+  S.spreadPref=S.spreadPref==='single'?'spread':S.spreadPref==='spread'?'auto':'single';
+  localStorage.setItem('av_spread',S.spreadPref);
+  const lbl=S.spreadPref==='single'?'Single Page':S.spreadPref==='spread'?'Two-Page Spread':'Auto Spread';
+  showToast(lbl);
+  if(S.mode==='paged') renderReader();
+}
+
 function updatePageIndicators(p){
-  const lbl=$('rpage-lbl'); if(lbl && S.reader) lbl.textContent=`${p+1} / ${S.reader.page_count}`;
+  const r=S.reader; if(!r) return;
+  const lbl=$('rpage-lbl');
+  if(lbl){
+    if(S.mode==='paged' && S.slots[S.slotIdx] && S.slots[S.slotIdx].pages.length>1){
+      const ps=S.slots[S.slotIdx].pages;
+      lbl.textContent=`${ps[0]+1}-${ps[ps.length-1]+1} / ${r.page_count}`;
+    } else {
+      lbl.textContent=`${p+1} / ${r.page_count}`;
+    }
+  }
   const scr=$('rscrub'); if(scr) scr.value=p;
 }
 function onScrubPage(val){
   if(!S.reader) return;
   const p=Math.max(0,Math.min(S.reader.page_count-1,Number(val)||0));
   if(S.mode==='paged'){
-    setPage(p);
+    goToSlot(findSlotForPage(p),false);
   } else {
     S.reader.page=p;
+    S.readingPage=p;
     updatePageIndicators(p);
     warmScrollWindow(p);
     const vp=$('rsc-vp'), sc=$('rsc');
@@ -759,194 +1014,567 @@ function onScrubPage(val){
     scheduleProgress();
   }
 }
+
+/* =====================================================================
+   Paged Mode: 3-Slot Sliding Track + Focal Pinch + Inertia + Edge Turn
+   ===================================================================== */
+function slotInnerHtml(slotIdx){
+  if(!S.reader || slotIdx<0 || slotIdx>=S.slots.length) return '';
+  const slot=S.slots[slotIdx];
+  const enc=encodeURIComponent(S.reader.key);
+  if(slot.spread){
+    const cls=`rpaged-zoom spread ${S.dir==='rtl'?'rtl':''}`;
+    if(slot.pages.length===2){
+      return `<div class="${cls}"><img src="${pageUrl(S.reader.sid,enc,slot.pages[0])}" decoding="async"><img src="${pageUrl(S.reader.sid,enc,slot.pages[1])}" decoding="async"></div>`;
+    }
+    return `<div class="${cls}"><img src="${pageUrl(S.reader.sid,enc,slot.pages[0])}" decoding="async"><div class="blank-half"></div></div>`;
+  }
+  return `<div class="rpaged-zoom"><img src="${pageUrl(S.reader.sid,enc,slot.pages[0])}" decoding="async"></div>`;
+}
+function refreshPagedTrackDom(){
+  const track=$('rpaged-track');
+  if(!track) return;
+  const prevIdx=S.dir==='rtl'?S.slotIdx+1:S.slotIdx-1;
+  const nextIdx=S.dir==='rtl'?S.slotIdx-1:S.slotIdx+1;
+  track.innerHTML=`<div class="rpaged-slot" id="rslot-l">${slotInnerHtml(prevIdx)}</div>
+    <div class="rpaged-slot" id="rslot-c">${slotInnerHtml(S.slotIdx)}</div>
+    <div class="rpaged-slot" id="rslot-r">${slotInnerHtml(nextIdx)}</div>`;
+  track.classList.add('no-trans');
+  track.style.transform='translate3d(-33.3333%,0,0)';
+  void track.offsetWidth;
+  track.classList.remove('no-trans');
+}
+function curZoomEl(){
+  const c=$('rslot-c');
+  return c?c.querySelector('.rpaged-zoom'):null;
+}
+function applyPzTransform(smooth){
+  const z=curZoomEl(); if(!z) return;
+  z.classList.toggle('no-trans',!smooth);
+  z.style.transform=`translate3d(${S.pz.tx}px,${S.pz.ty}px,0) scale(${S.pz.scale})`;
+}
+function pagedZoomBounds(z){
+  if(!z) return {maxX:0,maxY:0};
+  const imgs=z.querySelectorAll('img');
+  let bw=0, bh=0;
+  if(imgs.length>0){
+    imgs.forEach(im=>{const r=im.getBoundingClientRect(); bw+=r.width; bh=Math.max(bh,r.height);});
+    // Use unscaled layout box so bounds never drift during zoom
+    if(S.pz.scale>0){bw/=S.pz.scale; bh/=S.pz.scale;}
+  } else {
+    bw=window.innerWidth; bh=window.innerHeight;
+  }
+  const sw=window.innerWidth, sh=window.innerHeight;
+  return {
+    maxX:Math.max(0,(bw*S.pz.scale-sw)/2 + sw*0.06),
+    maxY:Math.max(0,(bh*S.pz.scale-sh)/2 + sh*0.18)
+  };
+}
+function updatePagedPan(newX,newY,allowRubber){
+  const z=curZoomEl();
+  if(!z) return {overX:0,overY:0};
+  if(S.pz.scale<=1.01){
+    S.pz.tx=0; S.pz.ty=0;
+    applyPzTransform(false);
+    return {overX:0,overY:0};
+  }
+  const {maxX,maxY}=pagedZoomBounds(z);
+  const rb=0.15;
+  let overX=0, overY=0;
+  if(newX>maxX){overX=newX-maxX; S.pz.tx=allowRubber?maxX+overX*rb:maxX;}
+  else if(newX<-maxX){overX=newX+maxX; S.pz.tx=allowRubber?-maxX+overX*rb:-maxX;}
+  else {S.pz.tx=newX;}
+  if(newY>maxY){overY=newY-maxY; S.pz.ty=allowRubber?maxY+overY*rb:maxY;}
+  else if(newY<-maxY){overY=newY+maxY; S.pz.ty=allowRubber?-maxY+overY*rb:-maxY;}
+  else {S.pz.ty=newY;}
+  applyPzTransform(false);
+  return {overX,overY};
+}
+function zoomPagedAt(targetScale,clientX,clientY,smooth){
+  const next=Math.max(0.5,Math.min(4.0,targetScale));
+  if(next<=1.01){
+    S.pz.scale=next; S.pz.tx=0; S.pz.ty=0;
+  } else {
+    const cx=(clientX??window.innerWidth/2)-window.innerWidth/2;
+    const cy=(clientY??window.innerHeight/2)-window.innerHeight/2;
+    const ratio=next/(S.pz.scale||1);
+    S.pz.tx=cx-(cx-S.pz.tx)*ratio;
+    S.pz.ty=cy-(cy-S.pz.ty)*ratio;
+    S.pz.scale=next;
+    updatePagedPan(S.pz.tx,S.pz.ty,false);
+  }
+  applyPzTransform(!!smooth);
+}
+function zoomPagedBy(factor){
+  stopPagedMomentum();
+  zoomPagedAt(S.pz.scale*factor,window.innerWidth/2,window.innerHeight/2,true);
+}
+function resetPagedZoom(smooth){
+  stopPagedMomentum();
+  S.pz={scale:1,tx:0,ty:0};
+  applyPzTransform(!!smooth);
+}
+function bounceBackPaged(ivx,ivy){
+  stopPagedMomentum();
+  const z=curZoomEl(); if(!z) return;
+  let bvx=ivx*0.15, bvy=ivy*0.15;
+  const step=()=>{
+    if(!S.reader || S.mode!=='paged'){S.bounceId=0;return;}
+    const {maxX,maxY}=pagedZoomBounds(z);
+    const tx=Math.max(-maxX,Math.min(maxX,S.pz.tx));
+    const ty=Math.max(-maxY,Math.min(maxY,S.pz.ty));
+    const dx=tx-S.pz.tx, dy=ty-S.pz.ty;
+    if(Math.abs(dx)<0.5&&Math.abs(dy)<0.5&&Math.abs(bvx)<0.5&&Math.abs(bvy)<0.5){
+      S.pz.tx=tx; S.pz.ty=ty;
+      applyPzTransform(false);
+      S.bounceId=0; return;
+    }
+    bvx=bvx*0.8+dx*0.12;
+    bvy=bvy*0.8+dy*0.12;
+    S.pz.tx+=bvx; S.pz.ty+=bvy;
+    applyPzTransform(false);
+    S.bounceId=requestAnimationFrame(step);
+  };
+  S.bounceId=requestAnimationFrame(step);
+}
+function runPagedMomentum(vx0,vy0){
+  stopPagedMomentum();
+  const start=performance.now();
+  const tau=325;
+  const step=()=>{
+    if(!S.reader || S.mode!=='paged'){S.momentumId=0;return;}
+    const decay=Math.exp(-(performance.now()-start)/tau);
+    const vx=vx0*decay, vy=vy0*decay;
+    if(Math.hypot(vx,vy)<0.5){S.momentumId=0;return;}
+    const res=updatePagedPan(S.pz.tx+vx,S.pz.ty+vy,true);
+    if(res.overX!==0||res.overY!==0){
+      S.momentumId=0;
+      bounceBackPaged(vx,vy);
+      return;
+    }
+    S.momentumId=requestAnimationFrame(step);
+  };
+  S.momentumId=requestAnimationFrame(step);
+}
+
 function updatePagedEoc(){
   const bar=$('rpaged-eoc');
   if(!bar||!S.reader) return;
-  bar.style.display=(S.reader.page>=S.reader.page_count-1)?'flex':'none';
+  bar.style.display=(S.slotIdx>=S.slots.length-1)?'flex':'none';
 }
-function setPage(p){
-  if(!S.reader) return;
-  p=Math.max(0,Math.min(S.reader.page_count-1,p));
-  S.reader.page=p;
+function slotForDrag(dx){
+  if(!dx) return null;
+  const rtl=S.dir==='rtl';
+  const step=dx<0?(rtl?-1:1):(rtl?1:-1);
+  const t=S.slotIdx+step;
+  if(t<0||t>=S.slots.length) return null;
+  return t;
+}
+function goToSlot(nextIdx,animate){
+  if(!S.reader||!S.slots.length) return;
+  const clamped=Math.max(0,Math.min(S.slots.length-1,nextIdx));
+  stopPagedMomentum();
   S.pz={scale:1,tx:0,ty:0};
-  updatePageIndicators(p);
-  const img=$('rpaged-img');
-  if(img){
-    img.style.transition='none';
-    img.src=pageUrl(S.reader.sid,encodeURIComponent(S.reader.key),p);
-    applyPzTransform(img,false);
+  const track=$('rpaged-track');
+  if(animate && track && clamped!==S.slotIdx){
+    const movingRightSide=(S.dir==='rtl')?(clamped<S.slotIdx):(clamped>S.slotIdx);
+    const targetPct=movingRightSide?'-66.6667%':'0%';
+    track.classList.remove('no-trans');
+    track.style.transform=`translate3d(${targetPct},0,0)`;
+    let settled=false;
+    const done=()=>{
+      if(settled) return; settled=true;
+      S.slotIdx=clamped;
+      const slot=S.slots[S.slotIdx];
+      S.readingPage=slot.pages[0];
+      S.reader.page=S.readingPage;
+      refreshPagedTrackDom();
+      updatePageIndicators(S.readingPage);
+      preloadPagedNeighbors(S.slotIdx);
+      updatePagedEoc();
+      scheduleProgress();
+    };
+    track.addEventListener('transitionend',done,{once:true});
+    setTimeout(done,290);
+    return;
   }
-  preloadPagedNeighbors(p);
+  S.slotIdx=clamped;
+  const slot=S.slots[S.slotIdx];
+  S.readingPage=slot.pages[0];
+  S.reader.page=S.readingPage;
+  refreshPagedTrackDom();
+  updatePageIndicators(S.readingPage);
+  preloadPagedNeighbors(S.slotIdx);
   updatePagedEoc();
   scheduleProgress();
 }
+function goNextSlot(){if(S.slotIdx<S.slots.length-1) goToSlot(S.slotIdx+1,true);}
+function goPrevSlot(){if(S.slotIdx>0) goToSlot(S.slotIdx-1,true);}
 
-/* Bounded Focal-Point Pinch & Pan for Paged Mode (0.45x..4.5x; horizontal pan locked <= 1.01) */
-function clampPz(img){
-  const vw=window.innerWidth, vh=window.innerHeight;
-  if(S.pz.scale<=1.01){S.pz.tx=0;S.pz.ty=0;return;}
-  const bw=img.offsetWidth||vw, bh=img.offsetHeight||vh;
-  const maxX=Math.max(0,(bw*S.pz.scale-vw)/2);
-  const maxY=Math.max(0,(bh*S.pz.scale-vh)/2);
-  S.pz.tx=Math.max(-maxX,Math.min(maxX,S.pz.tx));
-  S.pz.ty=Math.max(-maxY,Math.min(maxY,S.pz.ty));
-}
-function applyPzTransform(img,smooth){
-  if(!img) return;
-  img.style.transition=smooth?'transform .22s cubic-bezier(.22,1,.36,1)':'none';
-  img.style.transform=`translate3d(${S.pz.tx}px,${S.pz.ty}px,0) scale(${S.pz.scale})`;
-}
-function zoomPagedBy(factor){
-  const img=$('rpaged-img'); if(!img) return;
-  S.pz.scale=Math.max(0.45,Math.min(4.5,S.pz.scale*factor));
-  clampPz(img);
-  applyPzTransform(img,true);
-}
-function toggleHorizontalFitZoom(img,tapY){
-  const vw=window.innerWidth;
-  const bw=Math.max(1,img.offsetWidth||vw);
-  const fitW=Math.min(4.5,vw/bw);
-  if(Math.abs(S.pz.scale-1)>0.06){
-    S.pz.scale=1; S.pz.tx=0; S.pz.ty=0;
-  } else {
-    const target=fitW>1.06?fitW:1.85;
-    const my=(tapY??window.innerHeight/2)-window.innerHeight/2;
-    S.pz.scale=target; S.pz.tx=0; S.pz.ty=-my*(target-1);
-    clampPz(img);
-  }
-  applyPzTransform(img,true);
-}
-function bindPagedGestures(stage,img){
+function bindPagedGestures(stage,track,sig){
+  const pDist=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+  const pCenter=(a,b)=>({x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2});
+
+  let gMode='';
+  let pinchStartDist=0, pinchStartZoom=1, pinchCx=0, pinchCy=0, panBackupX=0, panBackupY=0;
+  let panStartX=0, panStartY=0, panOffX=0, panOffY=0, edgeOverscroll=0;
+  let dragStartX=0, dragStartY=0, dragCurX=0, dragStartTime=0, dragMoved=0;
+  let lastMoveT=0, lastMoveX=0, lastMoveY=0, velHist=[];
   let lastTapT=0, lastTapX=0, lastTapY=0, tapTimer=null;
-  let mode='', startX=0, startY=0, startTx=0, startTy=0, startDist=0, startScale=1, swipeDx=0;
-  const dist=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+
+  const setTrackDrag=(dx)=>{
+    const vw=window.innerWidth||1;
+    const pct=-33.3333 + (dx/(vw*3))*100;
+    track.classList.add('no-trans');
+    track.style.transform=`translate3d(${pct}%,0,0)`;
+  };
+  const resetTrackPos=()=>{
+    track.classList.remove('no-trans');
+    track.style.transform='translate3d(-33.3333%,0,0)';
+  };
+  const pushVel=(x,y)=>{
+    const now=Date.now(), dt=now-lastMoveT;
+    if(dt>0 && dt<100){
+      velHist.push({vx:(x-lastMoveX)/dt*16,vy:(y-lastMoveY)/dt*16,t:now});
+      if(velHist.length>5) velHist.shift();
+    }
+    lastMoveT=now; lastMoveX=x; lastMoveY=y;
+  };
+  const avgVel=()=>{
+    const now=Date.now();
+    const rec=velHist.filter(v=>now-v.t<100);
+    if(!rec.length) return {vx:0,vy:0};
+    let svx=0,svy=0,ws=0;
+    rec.forEach((v,i)=>{const w=Math.pow(2,i); svx+=v.vx*w; svy+=v.vy*w; ws+=w;});
+    let vx=svx/ws, vy=svy/ws;
+    if(Math.hypot(vx,vy)>2){vx*=1.2;vy*=1.2;}
+    return {vx,vy};
+  };
 
   stage.addEventListener('touchstart',e=>{
+    if(e.target.closest('button,a,input')) return;
     S.lastTouchTs=Date.now();
+    stopPagedMomentum();
     if(e.touches.length===2){
-      mode='pinch'; clearTimeout(tapTimer);
-      startDist=dist(e.touches[0],e.touches[1])||1;
-      startScale=S.pz.scale;
-      startX=(e.touches[0].clientX+e.touches[1].clientX)/2;
-      startY=(e.touches[0].clientY+e.touches[1].clientY)/2;
-      startTx=S.pz.tx; startTy=S.pz.ty;
-    } else if(e.touches.length===1){
-      mode='one';
-      startX=e.touches[0].clientX; startY=e.touches[0].clientY;
-      startTx=S.pz.tx; startTy=S.pz.ty; swipeDx=0;
+      e.preventDefault();
+      clearTimeout(tapTimer);
+      gMode='pinch';
+      pinchStartDist=pDist(e.touches[0],e.touches[1])||1;
+      pinchStartZoom=S.pz.scale;
+      const c=pCenter(e.touches[0],e.touches[1]);
+      pinchCx=c.x-window.innerWidth/2;
+      pinchCy=c.y-window.innerHeight/2;
+      panBackupX=S.pz.tx; panBackupY=S.pz.ty;
+      resetTrackPos();
+      return;
     }
-  },{passive:true});
+    if(e.touches.length!==1) return;
+    const t=e.touches[0];
+    dragStartX=t.clientX; dragStartY=t.clientY; dragCurX=t.clientX;
+    dragStartTime=Date.now(); dragMoved=0; edgeOverscroll=0;
+    if(S.pz.scale>1.02){
+      gMode='pan';
+      panStartX=t.clientX; panStartY=t.clientY;
+      panOffX=S.pz.tx; panOffY=S.pz.ty;
+      lastMoveT=Date.now(); lastMoveX=t.clientX; lastMoveY=t.clientY; velHist=[];
+    } else {
+      gMode='drag';
+    }
+  },{passive:false,signal:sig});
 
   stage.addEventListener('touchmove',e=>{
-    if(mode==='pinch' && e.touches.length===2){
+    if(gMode==='pinch' && e.touches.length===2){
       e.preventDefault();
-      const d=dist(e.touches[0],e.touches[1]);
-      const cx=(e.touches[0].clientX+e.touches[1].clientX)/2;
-      const cy=(e.touches[0].clientY+e.touches[1].clientY)/2;
-      const next=Math.max(0.45,Math.min(4.5,startScale*(d/startDist)));
+      const d=pDist(e.touches[0],e.touches[1]);
+      const next=Math.max(0.5,Math.min(4.0,pinchStartZoom*(d/pinchStartDist)));
       if(next<=1.01){
         S.pz.scale=next; S.pz.tx=0; S.pz.ty=0;
       } else {
-        const ratio=next/startScale;
-        const mx=cx-window.innerWidth/2, my=cy-window.innerHeight/2;
+        const ratio=next/(pinchStartZoom||1);
         S.pz.scale=next;
-        S.pz.tx=startTx*ratio+(mx-mx*ratio)+(cx-startX);
-        S.pz.ty=startTy*ratio+(my-my*ratio)+(cy-startY);
+        S.pz.tx=pinchCx-(pinchCx-panBackupX)*ratio;
+        S.pz.ty=pinchCy-(pinchCy-panBackupY)*ratio;
       }
-      clampPz(img); applyPzTransform(img,false);
-    } else if(mode==='one' && e.touches.length===1){
-      const dx=e.touches[0].clientX-startX, dy=e.touches[0].clientY-startY;
-      if(S.pz.scale>1.02){
-        e.preventDefault();
-        S.pz.tx=startTx+dx; S.pz.ty=startTy+dy;
-        clampPz(img); applyPzTransform(img,false);
-      } else {
-        e.preventDefault(); swipeDx=dx;
-        img.style.transition='none';
-        img.style.transform=`translate3d(${dx*0.65}px,0,0) scale(${S.pz.scale})`;
-      }
+      applyPzTransform(false);
+      return;
     }
-  },{passive:false});
+    if(e.touches.length!==1) return;
+    const t=e.touches[0];
+    dragMoved=Math.max(dragMoved,Math.hypot(t.clientX-dragStartX,t.clientY-dragStartY));
+    if(gMode==='pan'){
+      e.preventDefault();
+      pushVel(t.clientX,t.clientY);
+      const dx=t.clientX-panStartX, dy=t.clientY-panStartY;
+      const res=updatePagedPan(panOffX+dx,panOffY+dy,true);
+      const horiz=Math.abs(dx)>Math.abs(dy)*1.5;
+      if(res.overX!==0 && horiz){
+        edgeOverscroll=res.overX;
+        velHist=[];
+        if(Math.abs(edgeOverscroll)>=10) setTrackDrag(edgeOverscroll*0.3);
+      } else {
+        edgeOverscroll=0;
+        resetTrackPos();
+      }
+    } else if(gMode==='drag'){
+      e.preventDefault();
+      dragCurX=t.clientX;
+      const dx=dragCurX-dragStartX;
+      const atEdge=dx!==0 && slotForDrag(dx)===null;
+      setTrackDrag(atEdge?dx*0.3:dx);
+    }
+  },{passive:false,signal:sig});
 
   stage.addEventListener('touchend',e=>{
     S.lastTouchTs=Date.now();
-    if(mode==='pinch'){
+    if(gMode==='pinch'){
       if(e.touches.length<2){
-        mode='';
-        if(S.pz.scale>0.95 && S.pz.scale<1.05){S.pz.scale=1;S.pz.tx=0;S.pz.ty=0;}
-        clampPz(img); applyPzTransform(img,true);
+        gMode='';
+        if(S.pz.scale<1.08){resetPagedZoom(true);}
+        else {updatePagedPan(S.pz.tx,S.pz.ty,false); applyPzTransform(true);}
       }
       return;
     }
-    if(mode==='one'){
-      mode='';
-      const t=e.changedTouches[0];
-      const moved=Math.hypot(t.clientX-startX,t.clientY-startY);
-      if(moved<12){
-        const now=Date.now();
-        if(now-lastTapT<280 && Math.hypot(t.clientX-lastTapX,t.clientY-lastTapY)<30){
-          clearTimeout(tapTimer); lastTapT=0;
-          toggleHorizontalFitZoom(img,t.clientY);
-        } else {
-          lastTapT=now; lastTapX=t.clientX; lastTapY=t.clientY;
-          tapTimer=setTimeout(()=>{
-            const x=t.clientX/window.innerWidth;
-            if(x<0.25) setPage(S.reader.page-1);
-            else if(x>0.75) setPage(S.reader.page+1);
-            else toggleHud();
-          },250);
-        }
-      } else if(S.pz.scale<=1.02){
-        if(swipeDx<-55 && S.reader.page<S.reader.page_count-1) setPage(S.reader.page+1);
-        else if(swipeDx>55 && S.reader.page>0) setPage(S.reader.page-1);
-        else applyPzTransform(img,true);
+    const t=e.changedTouches[0];
+    if(dragMoved<12 && t){
+      gMode='';
+      resetTrackPos();
+      const now=Date.now();
+      if(now-lastTapT<290 && Math.hypot(t.clientX-lastTapX,t.clientY-lastTapY)<42){
+        clearTimeout(tapTimer); lastTapT=0;
+        if(S.pz.scale>1.05) resetPagedZoom(true);
+        else zoomPagedAt(2.0,t.clientX,t.clientY,true);
+      } else {
+        lastTapT=now; lastTapX=t.clientX; lastTapY=t.clientY;
+        tapTimer=setTimeout(()=>{
+          if(S.pz.scale>1.05){toggleHud();return;}
+          const fx=t.clientX/window.innerWidth;
+          if(fx<0.25){S.dir==='rtl'?goNextSlot():goPrevSlot();}
+          else if(fx>0.75){S.dir==='rtl'?goPrevSlot():goNextSlot();}
+          else toggleHud();
+        },260);
       }
+      return;
     }
-  },{passive:true});
+    if(gMode==='pan'){
+      gMode='';
+      if(Math.abs(edgeOverscroll)>120){
+        const isNext=S.dir==='rtl'?(edgeOverscroll>0):(edgeOverscroll<0);
+        edgeOverscroll=0;
+        resetTrackPos();
+        if(isNext) goNextSlot(); else goPrevSlot();
+      } else {
+        edgeOverscroll=0;
+        resetTrackPos();
+        const {vx,vy}=avgVel();
+        const z=curZoomEl();
+        if(z){
+          const {maxX,maxY}=pagedZoomBounds(z);
+          if(Math.abs(S.pz.tx)>maxX+0.5||Math.abs(S.pz.ty)>maxY+0.5){
+            bounceBackPaged(vx,vy);
+          } else if(Math.hypot(vx,vy)>=1){
+            runPagedMomentum(vx,vy);
+          } else {
+            applyPzTransform(true);
+          }
+        }
+      }
+      return;
+    }
+    if(gMode==='drag'){
+      gMode='';
+      const dx=dragCurX-dragStartX;
+      const elapsed=Date.now()-dragStartTime;
+      const quick=elapsed<300 && Math.abs(dx)>30;
+      const threshold=window.innerWidth*0.15;
+      if(Math.abs(dx)>threshold||quick){
+        const target=slotForDrag(dx);
+        if(target!==null){goToSlot(target,true);return;}
+      }
+      resetTrackPos();
+    }
+  },{passive:true,signal:sig});
 
-  let mDrag=false, mx0=0, my0=0, mtx0=0, mty0=0, mMoved=0;
-  stage.addEventListener('wheel',e=>{
-    if(!e.ctrlKey && !e.metaKey && S.pz.scale<=1.01) return;
-    e.preventDefault();
-    zoomPagedBy(e.deltaY<0?1.18:1/1.18);
-  },{passive:false});
+  /* Mouse drag / click / wheel / dblclick */
+  let mMode='', mStartX=0, mStartY=0, mOffX=0, mOffY=0, mMoved=0, mWheelCool=0;
   stage.addEventListener('mousedown',e=>{
-    if(e.button!==0) return;
-    mDrag=true; mMoved=0; mx0=e.clientX; my0=e.clientY; mtx0=S.pz.tx; mty0=S.pz.ty;
-  });
+    if(e.button!==0 || e.target.closest('button,a,input')) return;
+    stopPagedMomentum();
+    mStartX=e.clientX; mStartY=e.clientY; mOffX=S.pz.tx; mOffY=S.pz.ty; mMoved=0;
+    mMode=S.pz.scale>1.02?'pan':'drag';
+  },{signal:sig});
   window.addEventListener('mousemove',e=>{
-    if(!mDrag || S.pz.scale<=1.02) return;
-    const dx=e.clientX-mx0, dy=e.clientY-my0;
-    mMoved=Math.hypot(dx,dy);
-    S.pz.tx=mtx0+dx; S.pz.ty=mty0+dy;
-    clampPz(img); applyPzTransform(img,false);
-  });
-  window.addEventListener('mouseup',e=>{
-    if(!mDrag) return;
-    mDrag=false;
-    if(mMoved<8 && e.target===stage){
-      const x=e.clientX/window.innerWidth;
-      if(x<0.25) setPage(S.reader.page-1);
-      else if(x>0.75) setPage(S.reader.page+1);
-      else toggleHud();
+    if(!mMode) return;
+    const dx=e.clientX-mStartX, dy=e.clientY-mStartY;
+    mMoved=Math.max(mMoved,Math.hypot(dx,dy));
+    if(mMode==='pan'){
+      updatePagedPan(mOffX+dx,mOffY+dy,true);
+    } else if(mMoved>4){
+      const atEdge=dx!==0 && slotForDrag(dx)===null;
+      setTrackDrag(atEdge?dx*0.3:dx);
     }
-  });
+  },{signal:sig});
+  window.addEventListener('mouseup',e=>{
+    if(!mMode) return;
+    const was=mMode; mMode='';
+    if(mMoved<8){
+      resetTrackPos();
+      if(S.pz.scale>1.05){return;}
+      const fx=e.clientX/window.innerWidth;
+      if(fx<0.25){S.dir==='rtl'?goNextSlot():goPrevSlot();}
+      else if(fx>0.75){S.dir==='rtl'?goPrevSlot():goNextSlot();}
+      else toggleHud();
+      return;
+    }
+    if(was==='pan'){
+      const z=curZoomEl();
+      if(z){
+        const {maxX,maxY}=pagedZoomBounds(z);
+        if(Math.abs(S.pz.tx)>maxX+0.5||Math.abs(S.pz.ty)>maxY+0.5) bounceBackPaged(0,0);
+        else applyPzTransform(true);
+      }
+    } else {
+      const dx=e.clientX-mStartX;
+      if(Math.abs(dx)>window.innerWidth*0.15){
+        const target=slotForDrag(dx);
+        if(target!==null){goToSlot(target,true);return;}
+      }
+      resetTrackPos();
+    }
+  },{signal:sig});
   stage.addEventListener('dblclick',e=>{
-    if(Date.now()-S.lastTouchTs<500) return;
-    toggleHorizontalFitZoom(img,e.clientY);
-  });
+    if(Date.now()-S.lastTouchTs<500 || e.target.closest('button,a,input')) return;
+    if(S.pz.scale>1.05) resetPagedZoom(true);
+    else zoomPagedAt(2.0,e.clientX,e.clientY,true);
+  },{signal:sig});
+  stage.addEventListener('wheel',e=>{
+    if(e.ctrlKey||e.metaKey){
+      e.preventDefault();
+      zoomPagedAt(S.pz.scale*(e.deltaY<0?1.18:1/1.18),e.clientX,e.clientY,false);
+      return;
+    }
+    if(S.pz.scale>1.05) return;
+    const primary=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;
+    if(Math.abs(primary)<8) return;
+    e.preventDefault();
+    const now=Date.now();
+    if(now<mWheelCool) return;
+    mWheelCool=now+170;
+    if(primary>0) goNextSlot(); else goPrevSlot();
+  },{passive:false,signal:sig});
 }
 
-window.addEventListener('keydown',e=>{
-  if(!S.reader) return;
-  if(e.key==='Escape') closeReader();
-  else if(S.mode==='paged'){
-    if(e.key==='ArrowRight') setPage(S.reader.page+1);
-    else if(e.key==='ArrowLeft') setPage(S.reader.page-1);
-    else if(e.key==='+'||e.key==='=') zoomPagedBy(1.2);
-    else if(e.key==='-') zoomPagedBy(1/1.2);
-  }
-});
+/* Scroll Mode: two-phase GPU pinch + aspect-ratio zero-squish + smooth double-tap */
+function bindScrollGestures(vp,sc,r,sig){
+  let pMode='', pStartD=0, pStartZ=1, pStartCx=0, pStartCy=0, pLastCx=0, pLastCy=0;
+  let pSnap=null, pRatio=1, pRaf=0;
+  let tx=0, ty=0, moved=false, lastTapT=0, lastTapX=0, lastTapY=0, tapTimer=null;
+  const pDist=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+  const pMid=(a,b)=>({x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2});
+
+  const paintPinch=()=>{
+    pRaf=0;
+    if(!pSnap) return;
+    const vw=vp.clientWidth||window.innerWidth;
+    const projW=pSnap.startW*pRatio;
+    let dx=pLastCx-pStartCx;
+    const dy=pLastCy-pStartCy;
+    if(projW<=vw+2) dx=0;
+    sc.style.transform=`translate3d(${dx}px,${dy}px,0) scale(${pRatio})`;
+  };
+
+  vp.addEventListener('touchstart',e=>{
+    if(e.target.closest('button,a,input')) return;
+    S.lastTouchTs=Date.now();
+    if(e.touches.length===2){
+      e.preventDefault();
+      pMode='pinch'; moved=true; clearTimeout(tapTimer);
+      pStartD=pDist(e.touches[0],e.touches[1])||1;
+      pStartZ=S.scrollZoom;
+      const m=pMid(e.touches[0],e.touches[1]);
+      pStartCx=m.x; pStartCy=m.y; pLastCx=m.x; pLastCy=m.y;
+      pSnap=snapshotScrollAnchor(vp,sc,m.x,m.y);
+      pRatio=1;
+      S.isZooming=true;
+      sc.style.transition='none';
+      sc.style.willChange='transform';
+      sc.style.transformOrigin=`${pSnap.docX}px ${pSnap.docY}px`;
+      sc.style.transform='translate3d(0,0,0) scale(1)';
+    } else if(e.touches.length===1){
+      pMode='one'; tx=e.touches[0].clientX; ty=e.touches[0].clientY; moved=false;
+    }
+  },{passive:false,signal:sig});
+
+  vp.addEventListener('touchmove',e=>{
+    if(pMode==='pinch' && e.touches.length===2 && pSnap){
+      e.preventDefault();
+      const d=pDist(e.touches[0],e.touches[1]);
+      const m=pMid(e.touches[0],e.touches[1]);
+      pLastCx=m.x; pLastCy=m.y;
+      const rawZ=pStartZ*(d/pStartD);
+      const clampedZ=Math.max(0.45,Math.min(3.0,rawZ));
+      pRatio=clampedZ/Math.max(0.01,pStartZ);
+      if(!pRaf) pRaf=requestAnimationFrame(paintPinch);
+    } else if(pMode==='one' && e.touches.length===1){
+      if(Math.hypot(e.touches[0].clientX-tx,e.touches[0].clientY-ty)>10) moved=true;
+    }
+  },{passive:false,signal:sig});
+
+  vp.addEventListener('touchend',e=>{
+    S.lastTouchTs=Date.now();
+    if(pMode==='pinch'){
+      if(e.touches.length<2){
+        if(pRaf){cancelAnimationFrame(pRaf);pRaf=0;}
+        pMode='';
+        let finalZ=pStartZ*pRatio;
+        if(finalZ>0.94 && finalZ<1.06) finalZ=1.0;
+        const snap=pSnap; pSnap=null;
+        if(snap){
+          commitScrollWidth(finalZ,snap.anchorImg,snap.fracY,snap.docX,snap.startW,pLastCx,pLastCy);
+        } else {
+          S.isZooming=false;
+        }
+      }
+      return;
+    }
+    if(moved||e.target.closest('button,a,input')) return;
+    const t=e.changedTouches[0];
+    if(!t) return;
+    const now=Date.now();
+    if(now-lastTapT<280 && Math.hypot(t.clientX-lastTapX,t.clientY-lastTapY)<40){
+      clearTimeout(tapTimer); lastTapT=0;
+      toggleScrollDoubleTap(t.clientX,t.clientY);
+    } else {
+      lastTapT=now; lastTapX=t.clientX; lastTapY=t.clientY;
+      tapTimer=setTimeout(()=>toggleHud(),240);
+    }
+    moved=false;
+  },{passive:true,signal:sig});
+
+  vp.addEventListener('wheel',e=>{
+    if(!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const snap=snapshotScrollAnchor(vp,sc,e.clientX,e.clientY);
+    commitScrollWidth(S.scrollZoom*(e.deltaY<0?1.15:1/1.15),snap.anchorImg,snap.fracY,snap.docX,snap.startW,e.clientX,e.clientY);
+  },{passive:false,signal:sig});
+
+  sc.addEventListener('dblclick',e=>{
+    if(Date.now()-S.lastTouchTs<500 || e.target.closest('button,a,input')) return;
+    clearTimeout(tapTimer);
+    toggleScrollDoubleTap(e.clientX,e.clientY);
+  },{signal:sig});
+
+  scrollHandler=()=>{
+    if(!S.reader || S.isZooming) return;
+    const mid=vp.scrollTop+vp.clientHeight*0.35;
+    const children=sc.querySelectorAll('img');
+    let best=r.page;
+    for(let i=0;i<children.length;i++){
+      if(children[i].offsetTop<=mid) best=i; else break;
+    }
+    if(best!==r.page){r.page=best;S.readingPage=best;updatePageIndicators(best);warmScrollWindow(best);scheduleProgress();}
+  };
+  vp.addEventListener('scroll',scrollHandler,{passive:true,signal:sig});
+}
 
 if(window.visualViewport){
   const pinHud=()=>{
@@ -961,23 +1589,57 @@ if(window.visualViewport){
 }
 
 function renderReader(){
-  detachScrollHandler();
+  teardownReaderListeners();
   releaseReaderImages();
   const r=S.reader; if(!r) return;
+  const ac=new AbortController();
+  S.readerAC=ac;
+  const sig=ac.signal;
+  const root=$('reader-root');
+
+  // Block iOS/iPadOS Safari native page pinch while reader is open
+  ['gesturestart','gesturechange','gestureend'].forEach(ev=>{
+    root.addEventListener(ev,e=>e.preventDefault(),{passive:false,signal:sig});
+  });
+
+  window.addEventListener('keydown',e=>{
+    if(!S.reader) return;
+    if(e.key==='Escape'){
+      if(S.mode==='paged' && S.pz.scale>1.05) resetPagedZoom(true);
+      else closeReader();
+    } else if(e.key==='f'||e.key==='F'){
+      toggleFullscreen();
+    } else if(S.mode==='paged'){
+      if(e.key==='ArrowRight'){e.preventDefault(); S.dir==='rtl'?goPrevSlot():goNextSlot();}
+      else if(e.key==='ArrowLeft'){e.preventDefault(); S.dir==='rtl'?goNextSlot():goPrevSlot();}
+      else if(e.key===' '||e.key==='PageDown'||e.key==='ArrowDown'){e.preventDefault(); goNextSlot();}
+      else if(e.key==='PageUp'||e.key==='ArrowUp'){e.preventDefault(); goPrevSlot();}
+      else if(e.key==='Home'){e.preventDefault(); goToSlot(0,true);}
+      else if(e.key==='End'){e.preventDefault(); goToSlot(S.slots.length-1,true);}
+      else if(e.key==='+'||e.key==='='){zoomPagedBy(1.25);}
+      else if(e.key==='-'){zoomPagedBy(1/1.25);}
+      else if(e.key==='0'){resetPagedZoom(true);}
+    }
+  },{signal:sig});
+
   const enc=encodeURIComponent(r.key);
   const top=`<div id="rhud-top" class="rhud-top ${S.hud?'':'hide'}">
     <button class="rbtn" onclick="closeReader()">‹ Back</button>
-    <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:isolate">${esc(r.title)}</div>
-    <div style="display:flex;gap:6px">
+    <div class="rhud-title">${esc(r.title)}</div>
+    <div class="rhud-btns">
       <button class="rbtn" onclick="toggleMode()">${S.mode==='scroll'?'Paged':'Scroll'}</button>
-      <a class="rbtn" href="/api/download/${esc(r.sid)}/${enc}" download>↓</a>
+      ${S.mode==='paged'?`<button class="rbtn" onclick="toggleDirection()">${S.dir.toUpperCase()}</button>`:''}
+      ${S.mode==='paged'?`<button class="rbtn" onclick="toggleSpread()">${S.spreadPref==='single'?'1P':S.spreadPref==='spread'?'2P':'Auto'}</button>`:''}
+      <button class="rbtn" onclick="toggleFullscreen()" title="Fullscreen">⛶</button>
+      <button class="rbtn" onclick="openReaderHelp()" title="Help">?</button>
+      <a class="rbtn" href="/api/download/${esc(r.sid)}/${enc}" download title="Download">↓</a>
     </div>
   </div>`;
   const midExtra=S.mode==='scroll'
     ? `<button class="rbtn" id="fit-btn" onclick="cycleFit()">${S.hFit?'Fit W':S.fitMode==='fit'?'Fit':S.fitMode==='wide'?'Wide':'Full'}</button>`
-    : `<div style="display:flex;gap:4px"><button class="rbtn" onclick="zoomPagedBy(1/1.25)">−</button><button class="rbtn" onclick="zoomPagedBy(1.25)">+</button></div>`;
+    : `<div style="display:flex;gap:4px"><button class="rbtn" onclick="zoomPagedBy(1/1.25)">−</button><button class="rbtn" onclick="resetPagedZoom(true)">1×</button><button class="rbtn" onclick="zoomPagedBy(1.25)">+</button></div>`;
   const bot=`<div id="rhud-bot" class="rhud-bot ${S.hud?'':'hide'}">
-    <input id="rscrub" class="rscrub" type="range" min="0" max="${Math.max(0,r.page_count-1)}" value="${r.page}" oninput="onScrubPage(this.value)">
+    <input id="rscrub" class="rscrub ${S.mode==='paged'&&S.dir==='rtl'?'rtl':''}" type="range" min="0" max="${Math.max(0,r.page_count-1)}" value="${r.page}" oninput="onScrubPage(this.value)">
     <div class="rhud-bot-row">
       <button class="rbtn" ${r.prev_key?`onclick="openReader('${esc(r.sid)}','${esc(r.prev_key)}')"`:'disabled'}>Prev</button>
       <span id="rpage-lbl" style="font-size:13px;color:rgba(255,255,255,.88)">${r.page+1} / ${r.page_count}</span>
@@ -991,7 +1653,7 @@ function renderReader(){
     for(let i=0;i<r.page_count;i++){
       const src=pageUrl(r.sid,enc,i);
       const eager=(i>=r.page-3 && i<=r.page+6);
-      imgs+=`<img data-i="${i}" data-src="${src}" decoding="async" ${eager?`src="${src}"`:''}>`;
+      imgs+=`<img class="rscroll-img-pending" data-i="${i}" data-src="${src}" decoding="async" ${eager?`src="${src}"`:''}>`;
     }
     const eoc=`<div class="eoc">
       <div class="eoc-title">End of Chapter</div>
@@ -1002,10 +1664,21 @@ function renderReader(){
       </div>
       <button class="pill" style="margin-top:6px" onclick="closeReader()">Back to Series</button>
     </div>`;
-    $('reader-root').innerHTML=`${top}<div class="rscroll-vp" id="rsc-vp"><div class="rscroll-doc" id="rsc">${imgs}${eoc}</div></div>${bot}`;
+    root.innerHTML=`${top}<div class="rscroll-vp" id="rsc-vp"><div class="rscroll-doc" id="rsc">${imgs}${eoc}</div></div>${bot}`;
     const vp=$('rsc-vp');
     const sc=$('rsc');
     sc.style.width=scrollBaseWidth(vp)+'px';
+
+    const lockAspect=img=>{
+      if(img.naturalWidth>0 && img.naturalHeight>0){
+        img.style.aspectRatio=`${img.naturalWidth} / ${img.naturalHeight}`;
+        img.classList.remove('rscroll-img-pending');
+      }
+    };
+    sc.querySelectorAll('img').forEach(img=>{
+      img.addEventListener('load',()=>lockAspect(img),{signal:sig});
+      if(img.complete && img.naturalWidth>0) lockAspect(img);
+    });
 
     if('IntersectionObserver' in window){
       S.io=new IntersectionObserver(entries=>{
@@ -1015,9 +1688,7 @@ function renderReader(){
           const idx=Number(img.dataset.i||0);
           if(en.isIntersecting){
             if(!img.getAttribute('src')){img.setAttribute('src',img.dataset.src);}
-            img.onload=()=>{if(img.offsetHeight>80) img.style.minHeight=img.offsetHeight+'px';};
           } else if(img.getAttribute('src') && Math.abs(idx-r.page)>12){
-            if(img.offsetHeight>80) img.style.minHeight=img.offsetHeight+'px';
             img.src='';
             img.removeAttribute('src');
           }
@@ -1026,90 +1697,44 @@ function renderReader(){
       sc.querySelectorAll('img').forEach(img=>S.io.observe(img));
     }
     warmScrollWindow(r.page);
+    bindScrollGestures(vp,sc,r,sig);
 
-    // True anchor-preserving pinch zoom (0.45x..3.0x) + Ctrl+wheel zoom + clean zero-flash double-tap
-    let tx=0,ty=0,moved=false,lastTapT=0,tapTimer=null;
-    let pMode='',pStartD=0,pStartZ=1,pCx=0,pCy=0;
-    const pDist=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
-    vp.addEventListener('touchstart',e=>{
-      S.lastTouchTs=Date.now();
-      if(e.touches.length===2){
-        pMode='pinch'; moved=true; clearTimeout(tapTimer);
-        pStartD=pDist(e.touches[0],e.touches[1])||1;
-        pStartZ=S.scrollZoom;
-        pCx=(e.touches[0].clientX+e.touches[1].clientX)/2;
-        pCy=(e.touches[0].clientY+e.touches[1].clientY)/2;
-      } else if(e.touches.length===1){
-        pMode='one'; tx=e.touches[0].clientX; ty=e.touches[0].clientY; moved=false;
-      }
-    },{passive:true});
-    vp.addEventListener('touchmove',e=>{
-      if(pMode==='pinch' && e.touches.length===2){
-        e.preventDefault();
-        const d=pDist(e.touches[0],e.touches[1]);
-        const cx=(e.touches[0].clientX+e.touches[1].clientX)/2;
-        const cy=(e.touches[0].clientY+e.touches[1].clientY)/2;
-        applyScrollZoom(pStartZ*(d/pStartD),cx||pCx,cy||pCy);
-      } else if(pMode==='one' && e.touches.length===1){
-        if(Math.hypot(e.touches[0].clientX-tx,e.touches[0].clientY-ty)>10) moved=true;
-      }
-    },{passive:false});
-    vp.addEventListener('touchend',e=>{
-      S.lastTouchTs=Date.now();
-      if(pMode==='pinch'){
-        if(e.touches.length<2){
-          pMode='';
-          if(S.scrollZoom>0.95 && S.scrollZoom<1.05){applyScrollZoom(1);}
-        }
-        return;
-      }
-      if(moved||e.target.closest('button,a,input')) return;
-      const t=e.changedTouches[0];
-      const now=Date.now();
-      if(now-lastTapT<280){
-        clearTimeout(tapTimer); lastTapT=0;
-        toggleScrollDoubleTap(t.clientX,t.clientY);
-      } else {
-        lastTapT=now;
-        tapTimer=setTimeout(()=>toggleHud(),240);
-      }
-      moved=false;
-    },{passive:true});
-    vp.addEventListener('wheel',e=>{
-      if(!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      applyScrollZoom(S.scrollZoom*(e.deltaY<0?1.15:1/1.15),e.clientX,e.clientY);
-    },{passive:false});
-    sc.addEventListener('dblclick',e=>{
-      if(Date.now()-S.lastTouchTs<500 || e.target.closest('button,a,input')) return;
-      clearTimeout(tapTimer);
-      toggleScrollDoubleTap(e.clientX,e.clientY);
-    });
-    scrollHandler=()=>{
-      if(!S.reader || S.isZooming) return;
-      const mid=vp.scrollTop+vp.clientHeight*0.35;
-      const children=sc.querySelectorAll('img');
-      let best=r.page;
-      for(let i=0;i<children.length;i++){
-        if(children[i].offsetTop<=mid) best=i; else break;
-      }
-      if(best!==r.page){r.page=best;updatePageIndicators(best);warmScrollWindow(best);scheduleProgress();}
-    };
-    vp.addEventListener('scroll',scrollHandler,{passive:true});
+    window.addEventListener('resize',()=>{
+      if(!S.reader || S.mode!=='scroll' || S.isZooming) return;
+      const vw=vp.clientWidth||window.innerWidth;
+      const nextW=Math.max(180,Math.round(scrollBaseWidth(vp)*S.scrollZoom));
+      sc.style.width=nextW+'px';
+      vp.style.overflowX=(nextW>vw+2)?'auto':'hidden';
+    },{signal:sig});
+
     if(r.page>0){
       setTimeout(()=>{const t=sc.querySelector(`img[data-i="${r.page}"]`);if(t)vp.scrollTop=t.offsetTop;},140);
     } else {
       vp.scrollTop=0;
     }
   } else {
-    const src=pageUrl(r.sid,enc,r.page);
-    const eocBar=`<div class="rpaged-eoc" id="rpaged-eoc" style="display:${r.page>=r.page_count-1?'flex':'none'}">
+    S.slots=buildSlots(r.page_count);
+    S.slotIdx=findSlotForPage(S.readingPage);
+    const eocBar=`<div class="rpaged-eoc" id="rpaged-eoc" style="display:${S.slotIdx>=S.slots.length-1?'flex':'none'}">
       <button class="rbtn" ${r.prev_key?`onclick="openReader('${esc(r.sid)}','${esc(r.prev_key)}')"`:'disabled'}>← Previous</button>
       <button class="rbtn" style="background:var(--accent)" ${r.next_key?`onclick="openReader('${esc(r.sid)}','${esc(r.next_key)}')"`:'disabled'}>Next Chapter →</button>
     </div>`;
-    $('reader-root').innerHTML=`${top}<div class="rpaged" id="rpaged"><img id="rpaged-img" src="${src}"></div>${eocBar}${bot}`;
-    bindPagedGestures($('rpaged'),$('rpaged-img'));
-    preloadPagedNeighbors(r.page);
+    root.innerHTML=`${top}<div class="rpaged-root" id="rpaged-root"><div class="rpaged-track" id="rpaged-track"></div></div>${eocBar}${bot}`;
+    refreshPagedTrackDom();
+    updatePageIndicators(S.readingPage);
+    preloadPagedNeighbors(S.slotIdx);
+    bindPagedGestures($('rpaged-root'),$('rpaged-track'),sig);
+
+    window.addEventListener('resize',()=>{
+      if(!S.reader || S.mode!=='paged') return;
+      if(S.spreadPref==='auto'){
+        S.slots=buildSlots(S.reader.page_count);
+        S.slotIdx=findSlotForPage(S.readingPage);
+        refreshPagedTrackDom();
+        updatePageIndicators(S.readingPage);
+        preloadPagedNeighbors(S.slotIdx);
+      }
+    },{signal:sig});
   }
 }
 
@@ -1121,7 +1746,7 @@ async function checkSyncVersion(){
     const d=await r.json();
     if(d && d.v && S.syncVer && d.v!==S.syncVer){
       await refreshHome();
-      if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true); else render();
+      if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true,true); else render();
     }
   }catch(_){}
 }

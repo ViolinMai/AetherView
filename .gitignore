@@ -18,6 +18,8 @@ patch.txt
 *.patch
 full_project_dump.txt
 update*.py
+docs/
+crates/image_engine/DARKMODEupdate.py
 .aetherview_cache/
 *.png.tmp
 *.ppm
