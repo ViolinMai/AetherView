@@ -137,6 +137,25 @@ impl ImageCacheSystem {
     pub fn ram_usage_mb(&self) -> f64 {
         (*self.current_ram_bytes.lock()) as f64 / (1024.0 * 1024.0)
     }
+
+    /// Drops full-resolution decoded frames from RAM while keeping compact thumbnails cached.
+    pub fn clear_full_memory(&self) {
+        let mut cache = self.memory_full.lock();
+        let mut ram = self.current_ram_bytes.lock();
+        cache.clear();
+        *ram = 0;
+    }
+
+    /// Drops both full-resolution frames and thumbnail RAM caches (disk QOI cache remains intact).
+    pub fn clear_ram_caches(&self) {
+        {
+            let mut full = self.memory_full.lock();
+            let mut ram = self.current_ram_bytes.lock();
+            full.clear();
+            *ram = 0;
+        }
+        self.memory_thumbs.lock().clear();
+    }
 }
 
 /// Applies analytical SDF anti-aliased rounded corners to an RGBA8 buffer in place.
@@ -259,6 +278,145 @@ pub fn prepare_card_cover_rgba(
     (dst_w, dst_h, Bytes::from(canvas.into_raw()))
 }
 
+/// Fast O(W×H) 3-pass separable box blur (radius-independent) approximating a smooth Gaussian blur.
+fn box_blur_rgba_3pass(rgba: &mut [u8], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w < 2 || h < 2 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let rad = radius.min(w.min(h) / 2).max(1);
+    let win = (rad * 2 + 1) as f32;
+    let inv = 1.0 / win;
+    let mut tmp = vec![0u8; w * h * 4];
+
+    for _ in 0..3 {
+        // Horizontal pass: rgba -> tmp
+        for y in 0..h {
+            let row = y * w * 4;
+            let mut acc = [0f32; 3];
+            let first = [
+                rgba[row] as f32,
+                rgba[row + 1] as f32,
+                rgba[row + 2] as f32,
+            ];
+            for k in 0..=rad {
+                let cx = k.min(w - 1);
+                let i = row + cx * 4;
+                acc[0] += rgba[i] as f32;
+                acc[1] += rgba[i + 1] as f32;
+                acc[2] += rgba[i + 2] as f32;
+            }
+            for c in 0..3 {
+                acc[c] += first[c] * (rad as f32);
+            }
+            for x in 0..w {
+                let oi = row + x * 4;
+                tmp[oi] = (acc[0] * inv).round().clamp(0.0, 255.0) as u8;
+                tmp[oi + 1] = (acc[1] * inv).round().clamp(0.0, 255.0) as u8;
+                tmp[oi + 2] = (acc[2] * inv).round().clamp(0.0, 255.0) as u8;
+                tmp[oi + 3] = 255;
+
+                let add_x = (x + rad + 1).min(w - 1);
+                let sub_x = x.saturating_sub(rad);
+                let ai = row + add_x * 4;
+                let si = row + sub_x * 4;
+                acc[0] += rgba[ai] as f32 - rgba[si] as f32;
+                acc[1] += rgba[ai + 1] as f32 - rgba[si + 1] as f32;
+                acc[2] += rgba[ai + 2] as f32 - rgba[si + 2] as f32;
+            }
+        }
+
+        // Vertical pass: tmp -> rgba
+        for x in 0..w {
+            let mut acc = [0f32; 3];
+            let first = [
+                tmp[x * 4] as f32,
+                tmp[x * 4 + 1] as f32,
+                tmp[x * 4 + 2] as f32,
+            ];
+            for k in 0..=rad {
+                let cy = k.min(h - 1);
+                let i = (cy * w + x) * 4;
+                acc[0] += tmp[i] as f32;
+                acc[1] += tmp[i + 1] as f32;
+                acc[2] += tmp[i + 2] as f32;
+            }
+            for c in 0..3 {
+                acc[c] += first[c] * (rad as f32);
+            }
+            for y in 0..h {
+                let oi = (y * w + x) * 4;
+                rgba[oi] = (acc[0] * inv).round().clamp(0.0, 255.0) as u8;
+                rgba[oi + 1] = (acc[1] * inv).round().clamp(0.0, 255.0) as u8;
+                rgba[oi + 2] = (acc[2] * inv).round().clamp(0.0, 255.0) as u8;
+                rgba[oi + 3] = 255;
+
+                let add_y = (y + rad + 1).min(h - 1);
+                let sub_y = y.saturating_sub(rad);
+                let ai = (add_y * w + x) * 4;
+                let si = (sub_y * w + x) * 4;
+                acc[0] += tmp[ai] as f32 - tmp[si] as f32;
+                acc[1] += tmp[ai + 1] as f32 - tmp[si + 1] as f32;
+                acc[2] += tmp[ai + 2] as f32 - tmp[si + 2] as f32;
+            }
+        }
+    }
+}
+
+/// Crops, resizes, and optionally blurs a custom Home right-pane background image off the UI thread.
+/// `crop` is normalized `[x, y, w, h]` inside `0.0..=1.0`.
+pub fn prepare_home_background_rgba(
+    path: &Path,
+    crop: [f32; 4],
+    blur_radius: f32,
+    max_w: u32,
+    max_h: u32,
+) -> Option<(u32, u32, Bytes)> {
+    let img = image::open(path).ok()?.to_rgba8();
+    let (iw, ih) = img.dimensions();
+    if iw < 2 || ih < 2 {
+        return None;
+    }
+
+    let cw_norm = crop[2].clamp(0.1, 1.0);
+    let ch_norm = crop[3].clamp(0.1, 1.0);
+    let cx_norm = crop[0].clamp(0.0, 1.0 - cw_norm);
+    let cy_norm = crop[1].clamp(0.0, 1.0 - ch_norm);
+
+    let cx = (cx_norm * iw as f32).round() as u32;
+    let cy = (cy_norm * ih as f32).round() as u32;
+    let cw = ((cw_norm * iw as f32).round() as u32)
+        .max(16)
+        .min(iw.saturating_sub(cx));
+    let ch = ((ch_norm * ih as f32).round() as u32)
+        .max(16)
+        .min(ih.saturating_sub(cy));
+
+    let cropped = image::imageops::crop_imm(&img, cx, cy, cw, ch).to_image();
+
+    // Scale down for snappy blur + low GPU memory; if blurring heavily, cap even smaller.
+    let target_scale = if blur_radius >= 6.0 { 0.6 } else { 1.0 };
+    let cap_w = ((max_w.max(64) as f32) * target_scale).round() as u32;
+    let cap_h = ((max_h.max(64) as f32) * target_scale).round() as u32;
+    let aspect = cw as f32 / ch as f32;
+    let (dw, dh) = if cw > cap_w || ch > cap_h {
+        if (cap_w as f32 / cap_h as f32) > aspect {
+            (((cap_h as f32) * aspect).round().max(16.0) as u32, cap_h)
+        } else {
+            (cap_w, ((cap_w as f32) / aspect).round().max(16.0) as u32)
+        }
+    } else {
+        (cw, ch)
+    };
+
+    let mut resized =
+        image::imageops::resize(&cropped, dw, dh, image::imageops::FilterType::Triangle);
+    if blur_radius >= 0.5 {
+        let scaled_r = (blur_radius * target_scale * 0.65).round() as usize;
+        box_blur_rgba_3pass(resized.as_mut(), dw as usize, dh as usize, scaled_r.max(1));
+    }
+    Some((dw, dh, Bytes::from(resized.into_raw())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +463,25 @@ mod tests {
         assert_eq!(pbuf[3], 0);
         assert_eq!(pbuf[(139 * 100) * 4 + 3], 0);
         assert_eq!(pbuf[(70 * 100 + 50) * 4 + 3], 255);
+    }
+
+    #[test]
+    fn home_background_crop_and_blur_succeeds() {
+        let tmp = std::env::temp_dir().join(format!("aether_bg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let img_path = tmp.join("bg.png");
+        let mut img = RgbaImage::from_pixel(200, 120, image::Rgba([20, 40, 200, 255]));
+        for y in 40..80 {
+            for x in 80..120 {
+                img.put_pixel(x, y, image::Rgba([250, 250, 250, 255]));
+            }
+        }
+        img.save(&img_path).unwrap();
+        let (w, h, bytes) =
+            prepare_home_background_rgba(&img_path, [0.1, 0.1, 0.8, 0.8], 8.0, 160, 120).unwrap();
+        assert!(w > 0 && h > 0);
+        assert_eq!(bytes.len(), (w * h * 4) as usize);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -123,6 +123,26 @@ impl ServerAutoStart {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HomeBgFitMode {
+    #[default]
+    AutoFit,
+    Contain,
+    Fill,
+}
+
+impl HomeBgFitMode {
+    pub const ALL: [Self; 3] = [Self::AutoFit, Self::Contain, Self::Fill];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoFit => "Auto Fit",
+            Self::Contain => "Contain",
+            Self::Fill => "Fill",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -150,6 +170,13 @@ pub struct AppConfig {
     pub window_width: u32,
     pub window_height: u32,
     pub manga_root_folders: Vec<PathBuf>,
+    pub novel_root_folders: Vec<PathBuf>,
+    pub novel_auto_dark_mode: bool,
+    pub home_bg_image_path: Option<PathBuf>,
+    pub home_bg_blur: f32,
+    pub home_bg_dim: f32,
+    pub home_bg_fit: HomeBgFitMode,
+    pub home_bg_crop: [f32; 4],
     pub manga_server_enabled: bool,
     pub manga_server_port: u16,
     pub manga_server_autostart: ServerAutoStart,
@@ -188,6 +215,13 @@ impl Default for AppConfig {
             window_width: 1600,
             window_height: 960,
             manga_root_folders: Vec::new(),
+            novel_root_folders: Vec::new(),
+            novel_auto_dark_mode: true,
+            home_bg_image_path: None,
+            home_bg_blur: 10.0,
+            home_bg_dim: 0.55,
+            home_bg_fit: HomeBgFitMode::AutoFit,
+            home_bg_crop: [0.0, 0.0, 1.0, 1.0],
             manga_server_enabled: false,
             manga_server_port: 47821,
             manga_server_autostart: ServerAutoStart::Manual,

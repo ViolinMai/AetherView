@@ -54,6 +54,26 @@ impl AetherApp {
                 self.home_inflight_chapter_covers.clear();
                 self.schedule_home_tracked_covers()
             }
+            Message::SetLibrarySection(section) => {
+                self.context_menu = None;
+                if self.library_section != section {
+                    self.push_nav_history();
+                    self.library_section = section;
+                    self.home_selected_root = None;
+                    self.home_tab = super::messages::HomeTab::ReadingNow;
+                    self.home_series_covers.clear();
+                    self.home_series_covers.shrink_to_fit();
+                    self.home_inflight_covers.clear();
+                    self.home_chapter_covers.clear();
+                    self.home_chapter_covers.shrink_to_fit();
+                    self.home_inflight_chapter_covers.clear();
+                    self.refresh_home_catalog();
+                }
+                if self.content_type == ActiveContentType::Library {
+                    return self.go_home();
+                }
+                self.schedule_home_tracked_covers()
+            }
             Message::SetHomeTab(tab) => {
                 self.context_menu = None;
                 if self.content_type != ActiveContentType::None || self.home_tab != tab {
@@ -147,6 +167,77 @@ impl AetherApp {
                 let _ = self.config.save();
                 aether_core::remove_manga_root_from_find_config(&canon);
                 self.refresh_home_catalog();
+                Task::none()
+            }
+            Message::AddNovelRootFolder => {
+                Task::perform(open_directory_dialog(), Message::NovelRootFolderSelected)
+            }
+            Message::NovelRootFolderSelected(Some(dir)) => {
+                let canon = fs::canonicalize(&dir).unwrap_or(dir);
+                if canon.is_dir() && !self.config.novel_root_folders.contains(&canon) {
+                    self.config.novel_root_folders.push(canon);
+                    let _ = self.config.save();
+                }
+                self.library_section = super::messages::LibrarySection::Novels;
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::NovelRootFolderSelected(None) => Task::none(),
+            Message::RemoveNovelRootFolder(dir) => {
+                let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                self.config
+                    .novel_root_folders
+                    .retain(|p| p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon);
+                let _ = self.config.save();
+                self.refresh_home_catalog();
+                Task::none()
+            }
+            Message::ToggleDocDarkMode => {
+                self.doc_dark_mode = !self.doc_dark_mode;
+                self.status_message = if self.doc_dark_mode {
+                    "Smart Dark Mode ON (illustrations preserved)".into()
+                } else {
+                    "Smart Dark Mode OFF".into()
+                };
+                match self.content_type {
+                    ActiveContentType::Pdf | ActiveContentType::Cbz => {
+                        self.doc_page_textures.clear();
+                        self.doc_inflight_pages.clear();
+                        self.gpu_manager.clear_document_textures();
+                        return self.schedule_visible_doc_pages();
+                    }
+                    ActiveContentType::Image => {
+                        if let Some(base) = &self.base_frame {
+                            if self.doc_dark_mode {
+                                let mut frame = base.clone();
+                                let mut buf = frame.rgba_pixels.to_vec();
+                                aether_image::apply_novel_dark_mode_rgba(
+                                    &mut buf,
+                                    frame.width,
+                                    frame.height,
+                                    &aether_image::DarkModeConfig::default(),
+                                );
+                                frame.rgba_pixels = bytes::Bytes::from(buf);
+                                let surface = aether_gpu::GpuResourceManager::from_rgba_bytes(
+                                    frame.width,
+                                    frame.height,
+                                    frame.rgba_pixels.clone(),
+                                );
+                                self.active_surface = Some(surface);
+                                self.active_frame = Some(frame);
+                            } else {
+                                self.active_surface = self.base_surface.clone();
+                                self.active_frame = Some(base.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::SetNovelAutoDarkMode(enabled) => {
+                self.config.novel_auto_dark_mode = enabled;
+                let _ = self.config.save();
                 Task::none()
             }
             Message::OpenChapterDirect {
@@ -435,6 +526,23 @@ impl AetherApp {
                 });
                 Task::none()
             }
+            Message::OpenHomeChapterContextMenu {
+                folder_path,
+                chapter_path,
+                title,
+                completed,
+            } => {
+                self.context_menu = Some(super::messages::ContextMenuState {
+                    pos: self.last_cursor_pos,
+                    target: super::messages::ContextMenuTarget::HomeChapter {
+                        folder_path,
+                        chapter_path,
+                        title,
+                        completed,
+                    },
+                });
+                Task::none()
+            }
             Message::CloseContextMenu => {
                 self.context_menu = None;
                 Task::none()
@@ -446,6 +554,53 @@ impl AetherApp {
                 self.context_menu = None;
                 self.mark_chapter_indices_read(&[entry_index], completed);
                 Task::none()
+            }
+            Message::ContextMarkPathRead {
+                folder_path,
+                chapter_path,
+                completed,
+            } => {
+                self.context_menu = None;
+                if !self.anonymous_mode {
+                    self.tracker.ensure_tracked_folder(&folder_path);
+                    let fk = aether_core::LibraryTracker::canonical_folder_key(&folder_path);
+                    let ck = aether_core::LibraryTracker::chapter_key(&chapter_path);
+                    let ts = aether_core::tracking::current_unix_secs();
+                    let (pg, tot) = if let Some(folder) = self.tracker.folders.get_mut(&fk) {
+                        let ch = folder.chapters.entry(ck).or_default();
+                        ch.completed = completed;
+                        if completed && ch.total_pages > 0 {
+                            ch.page = ch.total_pages.saturating_sub(1);
+                        } else if !completed {
+                            ch.page = 0;
+                        }
+                        ch.updated_at = ts;
+                        (ch.page, ch.total_pages)
+                    } else {
+                        (0, 0)
+                    };
+                    if completed {
+                        self.tracker.upsert_history_entry(
+                            &folder_path,
+                            &chapter_path,
+                            pg,
+                            tot,
+                            true,
+                            ts,
+                            None,
+                        );
+                    }
+                    let _ = self.tracker.save();
+                    aether_core::sync_chapter_progress_to_find(
+                        &chapter_path,
+                        pg,
+                        tot,
+                        completed,
+                        ts,
+                    );
+                }
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
             }
             Message::ContextMarkSelectedRead(completed) => {
                 self.context_menu = None;
@@ -921,6 +1076,86 @@ impl AetherApp {
                 self.sync_palette_and_save();
                 Task::none()
             }
+            Message::ChooseHomeBgImage => {
+                Task::perform(open_file_dialog(), |opt| {
+                    Message::HomeBgImageSelected(opt.and_then(|v| v.into_iter().next()))
+                })
+            }
+            Message::HomeBgImageSelected(Some(path)) => {
+                if path.is_file() {
+                    self.config.home_bg_image_path = Some(path);
+                    self.config.home_bg_crop = [0.0, 0.0, 1.0, 1.0];
+                    let _ = self.config.save();
+                    return self.schedule_home_bg_rebuild();
+                }
+                Task::none()
+            }
+            Message::HomeBgImageSelected(None) => Task::none(),
+            Message::ClearHomeBgImage => {
+                self.home_bg_gen = self.home_bg_gen.wrapping_add(1);
+                self.config.home_bg_image_path = None;
+                self.home_bg_handle = None;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SetHomeBgBlur(v) => {
+                self.config.home_bg_blur = v.clamp(0.0, 30.0);
+                let _ = self.config.save();
+                self.schedule_home_bg_rebuild()
+            }
+            Message::SetHomeBgDim(v) => {
+                self.config.home_bg_dim = v.clamp(0.0, 0.95);
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SetHomeBgFit(mode) => {
+                self.config.home_bg_fit = mode;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SetHomeBgCropX(x) => {
+                let w = self.config.home_bg_crop[2].clamp(0.1, 1.0);
+                self.config.home_bg_crop[0] = x.clamp(0.0, 1.0 - w);
+                let _ = self.config.save();
+                self.schedule_home_bg_rebuild()
+            }
+            Message::SetHomeBgCropY(y) => {
+                let h = self.config.home_bg_crop[3].clamp(0.1, 1.0);
+                self.config.home_bg_crop[1] = y.clamp(0.0, 1.0 - h);
+                let _ = self.config.save();
+                self.schedule_home_bg_rebuild()
+            }
+            Message::SetHomeBgCropW(w) => {
+                let w = w.clamp(0.1, 1.0);
+                self.config.home_bg_crop[2] = w;
+                self.config.home_bg_crop[0] = self.config.home_bg_crop[0].clamp(0.0, 1.0 - w);
+                let _ = self.config.save();
+                self.schedule_home_bg_rebuild()
+            }
+            Message::SetHomeBgCropH(h) => {
+                let h = h.clamp(0.1, 1.0);
+                self.config.home_bg_crop[3] = h;
+                self.config.home_bg_crop[1] = self.config.home_bg_crop[1].clamp(0.0, 1.0 - h);
+                let _ = self.config.save();
+                self.schedule_home_bg_rebuild()
+            }
+            Message::ResetHomeBgCrop => {
+                self.config.home_bg_crop = [0.0, 0.0, 1.0, 1.0];
+                let _ = self.config.save();
+                self.schedule_home_bg_rebuild()
+            }
+            Message::HomeBgReady {
+                generation,
+                width,
+                height,
+                rgba,
+            } => {
+                if generation == self.home_bg_gen {
+                    let handle = iced::widget::image::Handle::from_rgba(width, height, rgba);
+                    self.home_bg_handle = Some((width, height, handle));
+                }
+                Task::none()
+            }
             Message::WaylandDnd(ev) => match ev {
                 WaylandDndEvent::Entered => {
                     self.is_dragging_files = true;
@@ -1027,6 +1262,9 @@ impl AetherApp {
                     if let Some(cur) = self.current_nav_location() {
                         if self.nav_forward_stack.last() != Some(&cur) {
                             self.nav_forward_stack.push(cur);
+                            if self.nav_forward_stack.len() > 2 {
+                                self.nav_forward_stack.remove(0);
+                            }
                         }
                     }
                     return self.apply_nav_location(target);
@@ -1053,6 +1291,9 @@ impl AetherApp {
                     if let Some(cur) = self.current_nav_location() {
                         if self.nav_back_stack.last() != Some(&cur) {
                             self.nav_back_stack.push(cur);
+                            if self.nav_back_stack.len() > 2 {
+                                self.nav_back_stack.remove(0);
+                            }
                         }
                     }
                     return self.apply_nav_location(target);
@@ -2309,6 +2550,7 @@ impl AetherApp {
     pub fn current_nav_location(&self) -> Option<NavLocation> {
         match self.content_type {
             ActiveContentType::None => Some(NavLocation::Home {
+                section: self.library_section,
                 tab: self.home_tab,
                 selected_root: self.home_selected_root.clone(),
             }),
@@ -2344,7 +2586,7 @@ impl AetherApp {
         if let Some(cur) = self.current_nav_location() {
             if self.nav_back_stack.last() != Some(&cur) {
                 self.nav_back_stack.push(cur);
-                if self.nav_back_stack.len() > 48 {
+                while self.nav_back_stack.len() > 2 {
                     self.nav_back_stack.remove(0);
                 }
             }
@@ -2352,12 +2594,55 @@ impl AetherApp {
         }
     }
 
+    pub fn schedule_home_bg_rebuild(&mut self) -> Task<Message> {
+        self.home_bg_gen = self.home_bg_gen.wrapping_add(1);
+        let generation = self.home_bg_gen;
+        let Some(path) = self.config.home_bg_image_path.clone() else {
+            self.home_bg_handle = None;
+            return Task::none();
+        };
+        if !path.is_file() {
+            self.home_bg_handle = None;
+            return Task::none();
+        }
+        let crop = self.config.home_bg_crop;
+        let blur = self.config.home_bg_blur;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    aether_image::prepare_home_background_rgba(&path, crop, blur, 1600, 960)
+                })
+                .await
+                .ok()
+                .flatten()
+            },
+            move |opt| match opt {
+                Some((width, height, rgba)) => Message::HomeBgReady {
+                    generation,
+                    width,
+                    height,
+                    rgba,
+                },
+                None => Message::HomeBgImageSelected(None),
+            },
+        )
+    }
+
     pub fn apply_nav_location(&mut self, loc: NavLocation) -> Task<Message> {
         self.is_replaying_nav = true;
         let task = match loc {
-            NavLocation::Home { tab, selected_root } => {
+            NavLocation::Home {
+                section,
+                tab,
+                selected_root,
+            } => {
+                let sec_changed = self.library_section != section;
+                self.library_section = section;
                 self.home_tab = tab;
                 self.home_selected_root = selected_root;
+                if sec_changed {
+                    self.refresh_home_catalog();
+                }
                 if self.content_type != ActiveContentType::None {
                     self.go_home()
                 } else {

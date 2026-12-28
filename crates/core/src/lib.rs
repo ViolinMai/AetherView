@@ -7,8 +7,8 @@ pub mod tracking;
 pub mod types;
 
 pub use config::{
-    AppConfig, GpuBackendPreference, OcrLanguageMode, ReadingDirection, ServerAutoStart,
-    ThemeMode, UiFontStyle, UiThemePreset, ZoomMode,
+    AppConfig, GpuBackendPreference, HomeBgFitMode, OcrLanguageMode, ReadingDirection,
+    ServerAutoStart, ThemeMode, UiFontStyle, UiThemePreset, ZoomMode,
 };
 pub use error::{AetherError, AetherResult};
 pub use find_sync::{

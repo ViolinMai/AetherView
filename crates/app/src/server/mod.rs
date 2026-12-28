@@ -37,6 +37,7 @@ struct LibrarySnapshot {
     taken_at: Instant,
     cfg: AppConfig,
     roots: Vec<PathBuf>,
+    novel_roots: Vec<PathBuf>,
     favorites: HashSet<String>,
     hidden: HashSet<String>,
     tracker: LibraryTracker,
@@ -47,20 +48,34 @@ struct ServerState {
     image_engine: Arc<ImageEngine>,
     pdf_page_cache: Mutex<LruCache<String, Vec<u8>>>,
     snapshot_cache: Mutex<Option<LibrarySnapshot>>,
+    last_activity: Mutex<Instant>,
     write_lock: Mutex<()>,
 }
 
 impl ServerState {
     fn new() -> Self {
         let cfg = AppConfig::load();
-        let cache = Arc::new(ImageCacheSystem::new(64, AppConfig::cache_dir_path()));
+        let cache = Arc::new(ImageCacheSystem::new(24, AppConfig::cache_dir_path()));
         let image_engine = Arc::new(ImageEngine::new(cache, cfg.max_image_dimension));
-        let pdf_cap = NonZeroUsize::new(16).expect("non-zero pdf cache");
+        let pdf_cap = NonZeroUsize::new(8).expect("non-zero pdf cache");
         Self {
             image_engine,
             pdf_page_cache: Mutex::new(LruCache::new(pdf_cap)),
             snapshot_cache: Mutex::new(None),
+            last_activity: Mutex::new(Instant::now()),
             write_lock: Mutex::new(()),
+        }
+    }
+
+    fn touch_activity(&self) {
+        *self.last_activity.lock() = Instant::now();
+    }
+
+    fn sweep_idle_memory(&self, idle_after: Duration) {
+        if self.last_activity.lock().elapsed() >= idle_after {
+            self.pdf_page_cache.lock().clear();
+            *self.snapshot_cache.lock() = None;
+            self.image_engine.cache.clear_ram_caches();
         }
     }
 
@@ -84,6 +99,18 @@ impl ServerState {
                 roots.push(canon);
             }
         }
+        let mut novel_roots = Vec::new();
+        for r in &cfg.novel_root_folders {
+            let canon = fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+            if canon.is_dir() {
+                if !novel_roots.contains(&canon) {
+                    novel_roots.push(canon.clone());
+                }
+                if !roots.contains(&canon) {
+                    roots.push(canon);
+                }
+            }
+        }
         let mut tracker = LibraryTracker::load();
         let mut dirty = merge_find_progress_into_tracker(&mut tracker, &roots);
         if tracker.backfill_history_from_roots(&roots) {
@@ -97,6 +124,7 @@ impl ServerState {
             taken_at: Instant::now(),
             cfg,
             roots,
+            novel_roots,
             favorites,
             hidden,
             tracker,
@@ -263,7 +291,7 @@ pub fn apply_system_autostart(enable: bool, port: u16) -> Result<(), String> {
             .filter(|p| p.is_file())
             .unwrap_or_else(|| PathBuf::from(format!("{home}/.local/bin/aetherview")));
         let unit = format!(
-            "[Unit]\nDescription=AetherView Manga LAN Server\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={} --serve --port {}\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
+            "[Unit]\nDescription=AetherView Manga & Novels LAN Server\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={} --serve --port {}\nNice=10\nIOSchedulingClass=idle\nMemoryHigh=160M\nMemoryMax=320M\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
             exe.to_string_lossy(),
             port.max(1024)
         );
@@ -514,6 +542,7 @@ fn parse_range_header(range: &str, file_len: u64) -> Option<(u64, u64)> {
 }
 
 async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
+    state.touch_activity();
     let mut buf = Vec::with_capacity(8192);
     let mut tmp = [0u8; 4096];
     let header_end;
@@ -783,9 +812,13 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                         .await;
                     return;
                 };
+                let dark_mode = query
+                    .get("dark")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
                 let st_clone = state.clone();
                 let res = tokio::task::spawn_blocking(move || {
-                    serve_chapter_page(&sid, &ch_key, page_idx, &st_clone)
+                    serve_chapter_page(&sid, &ch_key, page_idx, dark_mode, &st_clone)
                 })
                 .await
                 .ok()
@@ -1034,9 +1067,15 @@ fn build_home_json(state: &ServerState) -> Value {
             }
         }
 
+        let section = if aether_core::is_under_manga_root(dir, &snap.novel_roots) {
+            "novels"
+        } else {
+            "manga"
+        };
         series_json.push(json!({
             "id": sid,
             "name": name,
+            "section": section,
             "completed_count": completed_count,
             "total_chapters": total_chapters,
             "updated_at": updated_at,
@@ -1324,11 +1363,23 @@ fn serve_chapter_page(
     sid: &str,
     ch_key: &str,
     page_idx: usize,
+    dark_mode: bool,
     state: &ServerState,
 ) -> Option<(&'static str, Vec<u8>)> {
     let snap = state.snapshot();
     let (_, dir, _) = snap.series.into_iter().find(|(id, _, _)| id == sid)?;
     let fp = safe_chapter_join(&dir, ch_key)?;
+
+    let cache_key = format!(
+        "{}:{}:{}:{}",
+        if dark_mode { "dark" } else { "norm" },
+        sid,
+        ch_key,
+        page_idx
+    );
+    if let Some(hit) = state.pdf_page_cache.lock().get(&cache_key).cloned() {
+        return Some(("image/jpeg", hit));
+    }
 
     let is_cbz = fp
         .extension()
@@ -1338,18 +1389,37 @@ fn serve_chapter_page(
 
     if is_cbz {
         let cbz = CbzDocument::open(&fp).ok()?;
+        if dark_mode {
+            let frame = cbz.decode_page(page_idx, &state.image_engine).ok()?;
+            let mut buf = frame.rgba_pixels.to_vec();
+            aether_image::apply_novel_dark_mode_rgba(
+                &mut buf,
+                frame.width,
+                frame.height,
+                &aether_image::DarkModeConfig::default(),
+            );
+            let jpeg = encode_rgba_jpeg(frame.width, frame.height, &buf, 86)?;
+            state.pdf_page_cache.lock().put(cache_key, jpeg.clone());
+            return Some(("image/jpeg", jpeg));
+        }
         let (name, raw) = cbz.read_raw_page_bytes(page_idx).ok()?;
         return Some((content_type_for_image(&name), raw));
     }
 
-    let cache_key = format!("{}:{}:{}", sid, ch_key, page_idx);
-    if let Some(hit) = state.pdf_page_cache.lock().get(&cache_key).cloned() {
-        return Some(("image/jpeg", hit));
-    }
-
     let pdf = PdfDocumentHandle::open(&fp).ok()?;
     let frame = pdf.render_page_surface(page_idx, 144, 0).ok()?;
-    let jpeg = encode_rgba_jpeg(frame.width, frame.height, &frame.rgba_pixels, 85)?;
+    let jpeg = if dark_mode {
+        let mut buf = frame.rgba_pixels.to_vec();
+        aether_image::apply_novel_dark_mode_rgba(
+            &mut buf,
+            frame.width,
+            frame.height,
+            &aether_image::DarkModeConfig::default(),
+        );
+        encode_rgba_jpeg(frame.width, frame.height, &buf, 86)?
+    } else {
+        encode_rgba_jpeg(frame.width, frame.height, &frame.rgba_pixels, 85)?
+    };
     state.pdf_page_cache.lock().put(cache_key, jpeg.clone());
     Some(("image/jpeg", jpeg))
 }
@@ -1550,6 +1620,8 @@ pub async fn run_embedded_server(
     };
     let state = Arc::new(ServerState::new());
     tracing::info!("AetherView LAN Manga Server listening on {}", lan_url(port));
+    let mut sweeper = tokio::time::interval(Duration::from_secs(30));
+    sweeper.tick().await;
 
     loop {
         tokio::select! {
@@ -1557,6 +1629,9 @@ pub async fn run_embedded_server(
                 if *shutdown.borrow() {
                     break;
                 }
+            }
+            _ = sweeper.tick() => {
+                state.sweep_idle_memory(Duration::from_secs(45));
             }
             accepted = listener.accept() => {
                 match accepted {
@@ -1578,6 +1653,8 @@ pub async fn run_embedded_server(
 
 pub fn run_headless_server(port: u16) {
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
         .enable_all()
         .build()
         .expect("Failed to start Tokio runtime");

@@ -7,16 +7,15 @@ use crate::app::messages::{ActiveContentType, ContextMenuTarget, Message};
 use crate::app::AetherApp;
 use crate::icons::{icon, IconKind};
 use crate::theme::{
-    accent_button_style, canvas_backdrop_style, card_style, drop_zone_overlay_style,
-    floating_hud_pill_style, icon_button_style, pill_button_style, scrim_icon_button_style,
-    scrim_pill_button_style, sidebar_style, top_bar_style, UiPalette, ACCENT_SWATCHES,
-    HEADER_HEIGHT, TOP_SCRIM_HEIGHT,
+    accent_button_style, card_style, drop_zone_overlay_style, floating_hud_pill_style,
+    icon_button_style, pill_button_style, scrim_icon_button_style, scrim_pill_button_style,
+    top_bar_style, UiPalette, ACCENT_SWATCHES, HEADER_HEIGHT, TOP_SCRIM_HEIGHT,
 };
 use crate::widgets::color_picker::ColorPicker;
 use crate::widgets::doc_viewport::DocumentViewport;
 use crate::widgets::image_viewport::InteractiveViewport;
 use crate::widgets::slide_overlay::SlideOverlay;
-use aether_core::{AppMode, ServerAutoStart, UiFontStyle, UiThemePreset, ZoomMode};
+use aether_core::{AppMode, HomeBgFitMode, ServerAutoStart, UiFontStyle, UiThemePreset, ZoomMode};
 use iced::widget::text::{IntoFragment, Shaping, Wrapping};
 use iced::widget::{
     button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
@@ -73,16 +72,16 @@ pub fn tip<'a>(
         )
         .padding([5, 9])
         .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba8(18, 20, 28, 0.96))),
+            background: Some(Background::Color(Color::from_rgba8(24, 24, 27, 0.96))),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: 8.0.into(),
             },
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
-                offset: Vector::new(0.0, 3.0),
-                blur_radius: 10.0,
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
             },
             ..Default::default()
         }),
@@ -507,6 +506,18 @@ impl AetherApp {
             };
 
             right_group = right_group
+                .push(tip(
+                    button(icon(IconKind::Moon, 16.0))
+                        .padding([6, 8])
+                        .style(scrim_icon_button_style(self.doc_dark_mode, true))
+                        .on_press(Message::ToggleDocDarkMode),
+                    if self.doc_dark_mode {
+                        "Dark Mode ON — Illustrations Preserved (Shift+D)"
+                    } else {
+                        "Smart Dark Mode for Novels & PDFs (Shift+D)"
+                    },
+                    tooltip::Position::Bottom,
+                ))
                 .push(tip(
                     button(icon(IconKind::OcrScan, 16.0))
                         .padding([6, 8])
@@ -1112,12 +1123,214 @@ impl AetherApp {
             Color::from_rgb8(20, 20, 22)
         };
 
+        let bg_fit_row = HomeBgFitMode::ALL
+            .into_iter()
+            .fold(row![].spacing(4), |acc, fm| {
+                let active = self.config.home_bg_fit == fm;
+                acc.push(
+                    button(
+                        self.txt_med(fm.label())
+                            .size(11)
+                            .width(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 4])
+                    .style(seg_style(active))
+                    .on_press(Message::SetHomeBgFit(fm)),
+                )
+            });
+
+        let [cx, cy, cw, ch] = self.config.home_bg_crop;
+        let bg_name = self
+            .config
+            .home_bg_image_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "None".into());
+
+        let mut bg_section = column![
+            row![
+                icon(IconKind::Image, 15.0),
+                self.txt_med("Home Background").size(12).color(p.text_muted),
+                horizontal_space(),
+                self.txt(bg_name).size(11).color(p.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            row![
+                button(self.txt_med("Choose Image").size(12).color(p.accent))
+                    .padding([6, 12])
+                    .style(srv_btn_style)
+                    .on_press(Message::ChooseHomeBgImage),
+                button(self.txt_med("Clear").size(12).color(p.text_muted))
+                    .padding([6, 12])
+                    .style(srv_btn_style)
+                    .on_press(Message::ClearHomeBgImage),
+                horizontal_space(),
+                button(
+                    self.txt_med(if self.config.novel_auto_dark_mode {
+                        "Novels Dark: ON"
+                    } else {
+                        "Novels Dark: OFF"
+                    })
+                    .size(11)
+                    .color(if self.config.novel_auto_dark_mode {
+                        Color::from_rgb8(255, 214, 10)
+                    } else {
+                        p.text_muted
+                    }),
+                )
+                .padding([6, 10])
+                .style(srv_btn_style)
+                .on_press(Message::SetNovelAutoDarkMode(!self.config.novel_auto_dark_mode)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+
+        if let Some((_, _, bg_h)) = &self.home_bg_handle {
+            let dim = self.config.home_bg_dim.clamp(0.0, 0.95);
+            let fit = match self.config.home_bg_fit {
+                HomeBgFitMode::AutoFit => iced::ContentFit::Cover,
+                HomeBgFitMode::Contain => iced::ContentFit::Contain,
+                HomeBgFitMode::Fill => iced::ContentFit::Fill,
+            };
+            bg_section = bg_section
+                .push(
+                    container(
+                        Stack::new()
+                            .push(
+                                iced::widget::image(bg_h.clone())
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(92.0))
+                                    .content_fit(fit),
+                            )
+                            .push(
+                                container(row![])
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(92.0))
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(Color::from_rgba(
+                                            0.0, 0.0, 0.0, dim,
+                                        ))),
+                                        ..Default::default()
+                                    }),
+                            ),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fixed(92.0))
+                    .clip(true)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::BLACK)),
+                        border: Border {
+                            radius: 10.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                )
+                .push(bg_fit_row)
+                .push(
+                    row![
+                        self.txt(format!("Blur {:.0}", self.config.home_bg_blur))
+                            .size(11)
+                            .color(p.text_muted)
+                            .width(Length::Fixed(58.0)),
+                        slider(0.0_f32..=30.0_f32, self.config.home_bg_blur, Message::SetHomeBgBlur)
+                            .step(1.0_f32)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        self.txt(format!("Dim {:.0}%", self.config.home_bg_dim * 100.0))
+                            .size(11)
+                            .color(p.text_muted)
+                            .width(Length::Fixed(58.0)),
+                        slider(0.0_f32..=0.95_f32, self.config.home_bg_dim, Message::SetHomeBgDim)
+                            .step(0.01_f32)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        self.txt(format!("Crop X {:.0}%", cx * 100.0))
+                            .size(11)
+                            .color(p.text_muted)
+                            .width(Length::Fixed(72.0)),
+                        slider(0.0_f32..=0.9_f32, cx, Message::SetHomeBgCropX)
+                            .step(0.02_f32)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        self.txt(format!("Crop Y {:.0}%", cy * 100.0))
+                            .size(11)
+                            .color(p.text_muted)
+                            .width(Length::Fixed(72.0)),
+                        slider(0.0_f32..=0.9_f32, cy, Message::SetHomeBgCropY)
+                            .step(0.02_f32)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        self.txt(format!("Crop W {:.0}%", cw * 100.0))
+                            .size(11)
+                            .color(p.text_muted)
+                            .width(Length::Fixed(72.0)),
+                        slider(0.2_f32..=1.0_f32, cw, Message::SetHomeBgCropW)
+                            .step(0.02_f32)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        self.txt(format!("Crop H {:.0}%", ch * 100.0))
+                            .size(11)
+                            .color(p.text_muted)
+                            .width(Length::Fixed(72.0)),
+                        slider(0.2_f32..=1.0_f32, ch, Message::SetHomeBgCropH)
+                            .step(0.02_f32)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        horizontal_space(),
+                        button(self.txt_med("Reset Crop").size(11).color(p.accent))
+                            .padding([4, 10])
+                            .style(icon_button_style(p))
+                            .on_press(Message::ResetHomeBgCrop),
+                    ],
+                );
+        }
+
+        let modal_w = (self.window_width - 48.0).clamp(360.0, 520.0);
+        let modal_body_h = (self.window_height - 170.0).clamp(260.0, 560.0);
+
         let modal_card = container(
             column![
                 row![
-                    self.txt_bold("Settings").size(22).color(p.text_primary),
+                    self.txt_bold("Settings").size(24).color(p.text_primary),
                     horizontal_space(),
-                    button(icon(IconKind::Close, 15.0))
+                    button(icon(IconKind::Close, 16.0))
                         .padding([6, 8])
                         .style(icon_button_style(p))
                         .on_press(Message::ToggleSettingsModal),
@@ -1145,6 +1358,10 @@ impl AetherApp {
                         .padding(12)
                         .width(Length::Fill)
                         .style(section_box_style),
+                        container(bg_section)
+                            .padding(12)
+                            .width(Length::Fill)
+                            .style(section_box_style),
                         container(
                             column![
                                 row![
@@ -1188,7 +1405,7 @@ impl AetherApp {
                     ]
                     .spacing(12)
                 )
-                .height(Length::Fixed(520.0)),
+                .height(Length::Fixed(modal_body_h)),
                 row![
                     button(self.txt_med("Reset").size(13).color(p.text_muted))
                         .padding([8, 16])
@@ -1216,7 +1433,7 @@ impl AetherApp {
             ]
             .spacing(14),
         )
-        .width(Length::Fixed(480.0))
+        .width(Length::Fixed(modal_w))
         .padding(20)
         .style(move |_| container::Style {
             background: Some(Background::Color(sheet_bg)),
@@ -1324,6 +1541,72 @@ impl AetherApp {
                         "Hide Series".into(),
                         true,
                         Message::ContextHidePaths(vec![folder_path.clone()]),
+                    ));
+            }
+            ContextMenuTarget::HomeChapter {
+                folder_path,
+                chapter_path,
+                title: _,
+                completed,
+            } => {
+                let canon = std::fs::canonicalize(chapter_path)
+                    .unwrap_or_else(|_| chapter_path.clone())
+                    .to_string_lossy()
+                    .to_string();
+                let is_fav = self.find_favorites.contains(&canon);
+                items = items
+                    .push(menu_item(
+                        "Open".into(),
+                        false,
+                        Message::OpenChapterDirect {
+                            folder_path: folder_path.clone(),
+                            chapter_path: chapter_path.clone(),
+                        },
+                    ))
+                    .push(menu_item(
+                        "Open Series".into(),
+                        false,
+                        Message::OpenTrackedSeries {
+                            folder_path: folder_path.clone(),
+                            resume_directly: false,
+                        },
+                    ))
+                    .push(menu_item(
+                        if *completed {
+                            "Mark as Unread".into()
+                        } else {
+                            "Mark as Read".into()
+                        },
+                        false,
+                        Message::ContextMarkPathRead {
+                            folder_path: folder_path.clone(),
+                            chapter_path: chapter_path.clone(),
+                            completed: !*completed,
+                        },
+                    ))
+                    .push(menu_item(
+                        if is_fav {
+                            "Remove from Favorites".into()
+                        } else {
+                            "Add to Favorites".into()
+                        },
+                        false,
+                        Message::ContextToggleFavorite(chapter_path.clone()),
+                    ))
+                    .push(menu_item(
+                        "Open in File Manager".into(),
+                        false,
+                        Message::ContextOpenInFileManager(chapter_path.clone()),
+                    ))
+                    .push(menu_item(
+                        "Hide".into(),
+                        false,
+                        Message::ContextHidePaths(vec![chapter_path.clone()]),
+                    ))
+                    .push(menu_item(
+                        "Delete".into(),
+                        true,
+                        Message::ContextDeleteChapters(vec![chapter_path.clone()]),
                     ));
             }
             ContextMenuTarget::Chapter(idx) => {
@@ -1472,24 +1755,41 @@ impl AetherApp {
         let modal_card = container(
             column![
                 row![
-                    u_text("System Diagnostics (F12)")
-                        .size(15)
+                    self.txt_bold("System Diagnostics")
+                        .size(20)
                         .color(p.text_primary),
                     horizontal_space(),
-                    button(icon(IconKind::Close, 14.0))
-                        .padding([5, 8])
-                        .style(accent_button_style(p))
+                    button(icon(IconKind::Close, 16.0))
+                        .padding([6, 8])
+                        .style(icon_button_style(p))
                         .on_press(Message::ToggleDiagnosticsModal),
                 ]
                 .align_y(Alignment::Center),
-                u_text(d.summary_badge()).size(11).color(p.text_muted),
-                scrollable(tool_rows).height(Length::Fixed(330.0)),
+                self.txt(d.summary_badge()).size(12).color(p.text_muted),
+                scrollable(tool_rows).height(Length::Fixed(340.0)),
             ]
-            .spacing(10),
+            .spacing(12),
         )
-        .width(Length::Fixed(560.0))
-        .padding(16)
-        .style(sidebar_style(p));
+        .width(Length::Fixed((self.window_width - 48.0).clamp(360.0, 560.0)))
+        .padding(20)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(if p.is_light {
+                Color::WHITE
+            } else {
+                Color::from_rgb8(24, 24, 27)
+            })),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 18.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+                offset: Vector::new(0.0, 18.0),
+                blur_radius: 42.0,
+            },
+            ..Default::default()
+        });
 
         container(modal_card)
             .width(Length::Fill)
@@ -1508,22 +1808,28 @@ impl AetherApp {
         container(
             container(
                 column![
-                    u_text("Drop Files to Open").size(22).color(p.text_primary),
-                    u_text(format!("Release to open {} item(s)", count))
-                        .size(13)
+                    icon(IconKind::OpenFile, 44.0),
+                    self.txt_bold("Drop Files to Open")
+                        .size(26)
+                        .color(p.text_primary),
+                    self.txt(format!("Release to open {} item(s)", count))
+                        .size(15)
                         .color(p.text_muted),
                 ]
-                .spacing(10)
+                .spacing(14)
                 .align_x(Alignment::Center),
             )
-            .padding(40)
+            .padding([52, 68])
             .style(drop_zone_overlay_style(p)),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .style(canvas_backdrop_style(p))
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.88))),
+            ..Default::default()
+        })
         .into()
     }
 }

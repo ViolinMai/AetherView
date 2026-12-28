@@ -1,4 +1,6 @@
-use crate::app::messages::{HomeCatalogFilter, HomeTab, MangaWorkSummary, Message};
+use crate::app::messages::{
+    ActiveContentType, HomeCatalogFilter, HomeTab, LibrarySection, MangaWorkSummary, Message,
+};
 use crate::app::AetherApp;
 use crate::icons::{icon, IconKind};
 use crate::theme::{
@@ -7,20 +9,45 @@ use crate::theme::{
     UiPalette,
 };
 use crate::ui::tip;
+use aether_core::HomeBgFitMode;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, horizontal_space, image as iced_image, mouse_area, row, scrollable,
-    text_input, vertical_space, Column, Row,
+    button, column, container, horizontal_space, image as iced_image, row, scrollable, text_input,
+    vertical_space, Column, Row, Stack,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 use std::path::{Path, PathBuf};
 
-pub const HOME_SIDEBAR_WIDTH: f32 = 256.0;
+pub const HOME_SIDEBAR_WIDTH: f32 = 276.0;
 
 impl AetherApp {
-    /// Seamless 1:1 Panels-style split shell on pure OLED `#000000` black.
-    /// Zero outer borders, zero detached top bar.
+    fn effective_home_sidebar_width(&self) -> f32 {
+        if self.home_sidebar_collapsed {
+            0.0
+        } else if self.window_width < 920.0 {
+            224.0
+        } else {
+            HOME_SIDEBAR_WIDTH
+        }
+    }
+
+    fn effective_home_pad_x(&self) -> f32 {
+        if self.window_width < 820.0 {
+            18.0
+        } else {
+            34.0
+        }
+    }
+
+    fn effective_home_avail_w(&self) -> f32 {
+        let sw = self.effective_home_sidebar_width();
+        let px = self.effective_home_pad_x();
+        (self.window_width - sw - px * 2.0 - 12.0).max(260.0)
+    }
+
+    /// Seamless Panels-style split shell with distinct lighter-gray sidebar contrasting against
+    /// pure OLED `#000000` (and optional custom blurred/dimmed background on Home views ONLY).
     pub fn view_home_split_shell<'a>(
         &'a self,
         main_content: Element<'a, Message>,
@@ -37,27 +64,23 @@ impl AetherApp {
                         .width(Length::Fixed(1.0))
                         .height(Length::Fill)
                         .style(move |_| container::Style {
-                            background: Some(Background::Color(if p.is_light {
-                                p.divider
-                            } else {
-                                Color::from_rgb8(28, 28, 30)
-                            })),
+                            background: Some(Background::Color(p.divider)),
                             ..Default::default()
                         }),
                 );
         }
 
-        let right_pane = if let Some(err) = &self.error_banner {
+        let right_fg: Element<'a, Message> = if let Some(err) = &self.error_banner {
             column![
                 container(
                     row![
                         self.txt(format!("Error: {}", err))
-                            .size(12)
+                            .size(13)
                             .wrapping(Wrapping::None)
                             .color(Color::from_rgb8(254, 202, 202)),
                         horizontal_space(),
                     ]
-                    .padding([6, 16]),
+                    .padding([7, 18]),
                 )
                 .width(Length::Fill)
                 .style(|_| container::Style {
@@ -73,21 +96,73 @@ impl AetherApp {
             main_content
         };
 
-        root_row
-            .push(
-                container(right_pane)
+        // Custom right-pane background ONLY in Home views (NEVER in Chapter Grid or Viewer!)
+        let right_pane: Element<'a, Message> =
+            if self.content_type == ActiveContentType::None {
+                if let Some((_, _, bg_handle)) = &self.home_bg_handle {
+                    let fit = match self.config.home_bg_fit {
+                        HomeBgFitMode::AutoFit => ContentFit::Cover,
+                        HomeBgFitMode::Contain => ContentFit::Contain,
+                        HomeBgFitMode::Fill => ContentFit::Fill,
+                    };
+                    let dim = self.config.home_bg_dim.clamp(0.0, 0.95);
+                    Stack::new()
+                        .push(
+                            container(
+                                iced_image(bg_handle.clone())
+                                    .width(Length::Fill)
+                                    .height(Length::Fill)
+                                    .content_fit(fit),
+                            )
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(canvas_backdrop_style(p)),
+                        )
+                        .push(
+                            container(row![])
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(Color::from_rgba(
+                                        0.0, 0.0, 0.0, dim,
+                                    ))),
+                                    ..Default::default()
+                                }),
+                        )
+                        .push(
+                            container(right_fg)
+                                .width(Length::Fill)
+                                .height(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                } else {
+                    container(right_fg)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(canvas_backdrop_style(p))
+                        .into()
+                }
+            } else {
+                container(right_fg)
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .style(canvas_backdrop_style(p)),
-            )
-            .into()
+                    .style(canvas_backdrop_style(p))
+                    .into()
+            };
+
+        root_row.push(right_pane).into()
     }
 
     fn view_home_sidebar(&self, p: UiPalette) -> Element<'_, Message> {
+        let is_novels = self.library_section == LibrarySection::Novels;
+        let sb_w = self.effective_home_sidebar_width();
+
         let top_controls = row![
             tip(
-                button(icon(IconKind::SidebarMenu, 16.0))
-                    .padding([6, 7])
+                button(icon(IconKind::SidebarMenu, 18.0))
+                    .padding([7, 8])
                     .style(icon_button_style(p))
                     .on_press(Message::ToggleHomeSidebar),
                 "Collapse Sidebar",
@@ -95,50 +170,80 @@ impl AetherApp {
             ),
             horizontal_space(),
             tip(
-                button(icon(IconKind::Refresh, 15.0))
-                    .padding([6, 7])
+                button(icon(IconKind::Refresh, 17.0))
+                    .padding([7, 8])
                     .style(icon_button_style(p))
                     .on_press(Message::RefreshHomeLibrary),
                 "Sync with Find & Reload Library",
                 iced::widget::tooltip::Position::Bottom,
             ),
             tip(
-                button(icon(IconKind::Settings, 15.0))
-                    .padding([6, 7])
+                button(icon(IconKind::Settings, 17.0))
+                    .padding([7, 8])
                     .style(icon_button_style(p))
                     .on_press(Message::ToggleSettingsModal),
-                "Settings, Fonts & Server (Ctrl+Alt+S)",
+                "Settings, Background & Server (Ctrl+Alt+S)",
                 iced::widget::tooltip::Position::Bottom,
             ),
         ]
         .spacing(4)
         .align_y(Alignment::Center);
 
-        let is_reading_now = self.content_type == crate::app::messages::ActiveContentType::None
-            && self.home_tab == HomeTab::ReadingNow;
-        let is_favorites = self.content_type == crate::app::messages::ActiveContentType::None
-            && self.home_tab == HomeTab::Favorites;
-        let is_search = self.content_type == crate::app::messages::ActiveContentType::None
-            && self.home_tab == HomeTab::Search;
-        let is_all_manga = self.content_type == crate::app::messages::ActiveContentType::None
+        // Manga / Novels segmented switcher
+        let sec_btn = |sec: LibrarySection, ico: IconKind, label: &'static str| {
+            let active = self.library_section == sec;
+            button(
+                row![
+                    icon(ico, 15.0),
+                    self.txt_semi(label)
+                        .size(14)
+                        .color(if active { p.text_primary } else { p.text_muted }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 8])
+            .style(menu_row_style(p, active))
+            .on_press(Message::SetLibrarySection(sec))
+        };
+
+        let section_switcher = container(
+            row![
+                sec_btn(LibrarySection::Manga, IconKind::Book, "Manga"),
+                sec_btn(LibrarySection::Novels, IconKind::Novel, "Novels"),
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill)
+        .padding(4)
+        .style(grouped_card_style(p));
+
+        let is_reading_now =
+            self.content_type == ActiveContentType::None && self.home_tab == HomeTab::ReadingNow;
+        let is_favorites =
+            self.content_type == ActiveContentType::None && self.home_tab == HomeTab::Favorites;
+        let is_search =
+            self.content_type == ActiveContentType::None && self.home_tab == HomeTab::Search;
+        let is_all = self.content_type == ActiveContentType::None
             && self.home_tab == HomeTab::AllManga
             && self.home_selected_root.is_none();
-        let is_history = self.content_type == crate::app::messages::ActiveContentType::None
-            && self.home_tab == HomeTab::History;
+        let is_history =
+            self.content_type == ActiveContentType::None && self.home_tab == HomeTab::History;
 
         let menu_row = |ico: IconKind, label: &'static str, active: bool, msg: Message| {
             let txt: Element<'_, Message> = if active {
-                self.txt_semi(label).size(14).color(p.text_primary).into()
+                self.txt_semi(label).size(16).color(p.text_primary).into()
             } else {
-                self.txt(label).size(14).color(p.text_primary).into()
+                self.txt(label).size(16).color(p.text_primary).into()
             };
             button(
-                row![icon(ico, 15.0), txt, horizontal_space()]
-                    .spacing(11)
+                row![icon(ico, 17.0), txt, horizontal_space()]
+                    .spacing(12)
                     .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([9, 12])
+            .padding([11, 14])
             .style(menu_row_style(p, active))
             .on_press(msg)
         };
@@ -168,8 +273,8 @@ impl AetherApp {
                 self.sidebar_row_divider(p),
                 menu_row(
                     IconKind::Library,
-                    "All Manga",
-                    is_all_manga,
+                    if is_novels { "All Novels" } else { "All Manga" },
+                    is_all,
                     Message::SelectMangaRoot(None),
                 ),
                 self.sidebar_row_divider(p),
@@ -186,11 +291,11 @@ impl AetherApp {
         .padding(4)
         .style(grouped_card_style(p));
 
-        // Collapsible Pinned section — ALWAYS visible so uncollapsing always works!
+        // Collapsible Pinned section
         let pinned_works = self.tracker.pinned_folders_sorted();
         let pinned_header = button(
             row![
-                self.txt_semi("Pinned").size(15).color(p.text_primary),
+                self.txt_semi("Pinned").size(16).color(p.text_primary),
                 horizontal_space(),
                 icon(
                     if self.home_pinned_expanded {
@@ -198,13 +303,13 @@ impl AetherApp {
                     } else {
                         IconKind::ChevronRight
                     },
-                    13.0,
+                    14.0,
                 ),
             ]
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([4, 6])
+        .padding([5, 6])
         .style(icon_button_style(p))
         .on_press(Message::ToggleHomePinnedExpanded);
 
@@ -225,25 +330,25 @@ impl AetherApp {
                     row![
                         button(
                             row![
-                                icon(IconKind::PinFilled, 12.0),
-                                self.txt(Self::truncate_home_title(&pf.display_name, 19))
-                                    .size(13)
+                                icon(IconKind::PinFilled, 14.0),
+                                self.txt(Self::truncate_home_title(&pf.display_name, 18))
+                                    .size(15)
                                     .color(p.text_primary)
                                     .wrapping(Wrapping::None),
                                 horizontal_space(),
                             ]
-                            .spacing(9)
+                            .spacing(10)
                             .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
-                        .padding([8, 10])
+                        .padding([9, 12])
                         .style(menu_row_style(p, is_open))
                         .on_press(Message::OpenTrackedSeries {
                             folder_path: path.clone(),
                             resume_directly: false,
                         }),
                         tip(
-                            button(icon(IconKind::Close, 11.0))
+                            button(icon(IconKind::Close, 12.0))
                                 .padding([6, 6])
                                 .style(icon_button_style(p))
                                 .on_press(Message::TogglePinFolder(path)),
@@ -263,10 +368,12 @@ impl AetherApp {
             );
         }
 
-        // Collapsible Folders / Libraries section — each folder filters All Manga to that root!
+        // Collapsible Folders / Libraries section
         let lib_header = button(
             row![
-                self.txt_semi("Folders").size(15).color(p.text_primary),
+                self.txt_semi(if is_novels { "Novel Folders" } else { "Folders" })
+                    .size(16)
+                    .color(p.text_primary),
                 horizontal_space(),
                 icon(
                     if self.home_libraries_expanded {
@@ -274,21 +381,21 @@ impl AetherApp {
                     } else {
                         IconKind::ChevronRight
                     },
-                    13.0,
+                    14.0,
                 ),
             ]
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([4, 6])
+        .padding([5, 6])
         .style(icon_button_style(p))
         .on_press(Message::ToggleHomeLibrariesExpanded);
 
         let mut lib_section = Column::new().spacing(6).push(lib_header);
         if self.home_libraries_expanded {
-            let all_roots = self.all_manga_roots();
+            let section_roots = self.active_section_roots();
             let mut col = Column::new().spacing(1);
-            for (idx, root_path) in all_roots.iter().enumerate() {
+            for (idx, root_path) in section_roots.iter().enumerate() {
                 if idx > 0 {
                     col = col.push(self.sidebar_row_divider(p));
                 }
@@ -296,23 +403,22 @@ impl AetherApp {
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| root_path.to_string_lossy().to_string());
-                let is_find = self.find_manga_roots.contains(root_path);
-                let is_local = self
-                    .config
-                    .manga_root_folders
-                    .iter()
-                    .any(|r| r == root_path);
-                let is_selected_root = self.content_type
-                    == crate::app::messages::ActiveContentType::None
+                let is_find = !is_novels && self.find_manga_roots.contains(root_path);
+                let is_local = if is_novels {
+                    self.config.novel_root_folders.iter().any(|r| r == root_path)
+                } else {
+                    self.config.manga_root_folders.iter().any(|r| r == root_path)
+                };
+                let is_selected_root = self.content_type == ActiveContentType::None
                     && self.home_tab == HomeTab::AllManga
                     && self.home_selected_root.as_ref() == Some(root_path);
 
                 let mut item_row = row![
                     button(
                         row![
-                            icon(IconKind::OpenFolder, 14.0),
-                            self.txt(Self::truncate_home_title(&name, 16))
-                                .size(13)
+                            icon(IconKind::OpenFolder, 15.0),
+                            self.txt(Self::truncate_home_title(&name, 14))
+                                .size(15)
                                 .color(p.text_primary)
                                 .wrapping(Wrapping::None),
                             horizontal_space(),
@@ -324,7 +430,7 @@ impl AetherApp {
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding([8, 10])
+                    .padding([9, 12])
                     .style(menu_row_style(p, is_selected_root))
                     .on_press(Message::SelectMangaRoot(Some(root_path.clone()))),
                 ]
@@ -332,11 +438,16 @@ impl AetherApp {
                 .align_y(Alignment::Center);
 
                 if is_local && !is_find {
+                    let rm_msg = if is_novels {
+                        Message::RemoveNovelRootFolder(root_path.clone())
+                    } else {
+                        Message::RemoveMangaRootFolder(root_path.clone())
+                    };
                     item_row = item_row.push(tip(
-                        button(icon(IconKind::Close, 11.0))
+                        button(icon(IconKind::Close, 12.0))
                             .padding([6, 6])
                             .style(icon_button_style(p))
-                            .on_press(Message::RemoveMangaRootFolder(root_path.clone())),
+                            .on_press(rm_msg),
                         "Remove Folder",
                         iced::widget::tooltip::Position::Right,
                     ));
@@ -344,25 +455,33 @@ impl AetherApp {
                 col = col.push(item_row);
             }
 
-            if !all_roots.is_empty() {
+            if !section_roots.is_empty() {
                 col = col.push(self.sidebar_row_divider(p));
             }
             col = col.push(
                 button(
                     row![
-                        icon(IconKind::PlusFolder, 14.0),
-                        self.txt_med("Add Manga Folder")
-                            .size(13)
-                            .color(p.accent),
+                        icon(IconKind::PlusFolder, 16.0),
+                        self.txt_med(if is_novels {
+                            "Add Novel Folder"
+                        } else {
+                            "Add Manga Folder"
+                        })
+                        .size(15)
+                        .color(p.accent),
                         horizontal_space(),
                     ]
-                    .spacing(9)
+                    .spacing(10)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([8, 10])
+                .padding([10, 12])
                 .style(menu_row_style(p, false))
-                .on_press(Message::AddMangaRootFolder),
+                .on_press(if is_novels {
+                    Message::AddNovelRootFolder
+                } else {
+                    Message::AddMangaRootFolder
+                }),
             );
 
             lib_section = lib_section.push(
@@ -373,40 +492,40 @@ impl AetherApp {
             );
         }
 
-        // Bottom borderless quick-open card
+        // Bottom quick-open card
         let quick_open = container(
             column![
                 button(
                     row![
-                        icon(IconKind::OpenFile, 14.0),
+                        icon(IconKind::OpenFile, 16.0),
                         self.txt("Open File")
-                            .size(13)
+                            .size(15)
                             .color(p.text_primary)
                             .wrapping(Wrapping::None),
                         horizontal_space(),
                     ]
-                    .spacing(9)
+                    .spacing(10)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([9, 12])
+                .padding([10, 14])
                 .style(menu_row_style(p, false))
                 .on_press(Message::RequestOpenFiles),
                 self.sidebar_row_divider(p),
                 button(
                     row![
-                        icon(IconKind::OpenFolder, 14.0),
+                        icon(IconKind::OpenFolder, 16.0),
                         self.txt("Open Folder")
-                            .size(13)
+                            .size(15)
                             .color(p.text_primary)
                             .wrapping(Wrapping::None),
                         horizontal_space(),
                     ]
-                    .spacing(9)
+                    .spacing(10)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([9, 12])
+                .padding([10, 14])
                 .style(menu_row_style(p, false))
                 .on_press(Message::RequestOpenDirectory),
             ]
@@ -421,11 +540,12 @@ impl AetherApp {
             .push(top_controls)
             .push(
                 row![
-                    self.txt_bold("Menu").size(32).color(p.text_primary),
+                    self.txt_bold("Menu").size(34).color(p.text_primary),
                     horizontal_space(),
                 ]
                 .padding([0, 4]),
             )
+            .push(section_switcher)
             .push(menu_group)
             .push(pinned_section)
             .push(lib_section);
@@ -436,10 +556,12 @@ impl AetherApp {
                     button(
                         row![
                             container(row![])
-                                .width(Length::Fixed(7.0))
-                                .height(Length::Fixed(7.0))
+                                .width(Length::Fixed(8.0))
+                                .height(Length::Fixed(8.0))
                                 .style(|_| container::Style {
-                                    background: Some(Background::Color(Color::from_rgb8(48, 209, 88))),
+                                    background: Some(Background::Color(Color::from_rgb8(
+                                        48, 209, 88
+                                    ))),
                                     border: Border {
                                         radius: 4.0.into(),
                                         ..Default::default()
@@ -448,21 +570,21 @@ impl AetherApp {
                                 }),
                             column![
                                 self.txt_med("LAN Server Live")
-                                    .size(12)
+                                    .size(13)
                                     .color(p.text_primary),
                                 self.txt(&self.manga_server_url)
-                                    .size(11)
+                                    .size(12)
                                     .color(p.accent)
                                     .wrapping(Wrapping::None),
                             ]
                             .spacing(1),
                             horizontal_space(),
                         ]
-                        .spacing(9)
+                        .spacing(10)
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding([8, 10])
+                    .padding([9, 12])
                     .style(menu_row_style(p, false))
                     .on_press(Message::CopyMangaServerUrl),
                 )
@@ -476,11 +598,11 @@ impl AetherApp {
             sidebar_inner = sidebar_inner.push(
                 container(
                     self.txt("Anonymous Mode")
-                        .size(12)
+                        .size(13)
                         .color(Color::from_rgb8(255, 214, 10)),
                 )
                 .width(Length::Fill)
-                .padding([9, 12])
+                .padding([10, 12])
                 .style(grouped_card_style(p)),
             );
         }
@@ -493,7 +615,7 @@ impl AetherApp {
             .spacing(14)
             .height(Length::Fill),
         )
-        .width(Length::Fixed(HOME_SIDEBAR_WIDTH))
+        .width(Length::Fixed(sb_w))
         .height(Length::Fill)
         .padding([14, 14])
         .style(sidebar_style(p))
@@ -511,11 +633,12 @@ impl AetherApp {
 
     pub fn view_home_main(&self) -> Element<'_, Message> {
         let p = self.palette;
+        let pad_x = self.effective_home_pad_x() as u16;
         let top_bar_strip: Element<'_, Message> = if self.home_sidebar_collapsed {
             row![
                 tip(
-                    button(icon(IconKind::SidebarMenu, 16.0))
-                        .padding([6, 8])
+                    button(icon(IconKind::SidebarMenu, 18.0))
+                        .padding([7, 9])
                         .style(icon_button_style(p))
                         .on_press(Message::ToggleHomeSidebar),
                     "Show Sidebar",
@@ -523,16 +646,16 @@ impl AetherApp {
                 ),
                 horizontal_space(),
                 tip(
-                    button(icon(IconKind::Refresh, 15.0))
-                        .padding([6, 8])
+                    button(icon(IconKind::Refresh, 17.0))
+                        .padding([7, 9])
                         .style(icon_button_style(p))
                         .on_press(Message::RefreshHomeLibrary),
                     "Sync with Find",
                     iced::widget::tooltip::Position::Bottom,
                 ),
                 tip(
-                    button(icon(IconKind::Settings, 15.0))
-                        .padding([6, 8])
+                    button(icon(IconKind::Settings, 17.0))
+                        .padding([7, 9])
                         .style(icon_button_style(p))
                         .on_press(Message::ToggleSettingsModal),
                     "Settings (Ctrl+Alt+S)",
@@ -541,11 +664,11 @@ impl AetherApp {
             ]
             .spacing(6)
             .align_y(Alignment::Center)
-            .padding([12, 34])
+            .padding([12, pad_x])
             .into()
         } else {
             container(vertical_space())
-                .height(Length::Fixed(22.0))
+                .height(Length::Fixed(24.0))
                 .into()
         };
 
@@ -563,8 +686,15 @@ impl AetherApp {
             .into()
     }
 
-    fn fixed_cover_placeholder(&self, p: UiPalette, ico: IconKind, w: f32, h: f32, r: f32) -> Element<'_, Message> {
-        container(icon(ico, (w * 0.28).clamp(16.0, 36.0)))
+    fn fixed_cover_placeholder(
+        &self,
+        p: UiPalette,
+        ico: IconKind,
+        w: f32,
+        h: f32,
+        r: f32,
+    ) -> Element<'_, Message> {
+        container(icon(ico, (w * 0.28).clamp(18.0, 40.0)))
             .width(Length::Fixed(w))
             .height(Length::Fixed(h))
             .align_x(Horizontal::Center)
@@ -581,35 +711,35 @@ impl AetherApp {
     }
 
     fn view_home_reading_now(&self, p: UiPalette) -> Element<'_, Message> {
+        let is_novels = self.library_section == LibrarySection::Novels;
         let now_secs = aether_core::tracking::current_unix_secs();
-        let roots = self.all_manga_roots();
+        let roots = self.active_section_roots();
         let resume_items = if roots.is_empty() {
             Vec::new()
         } else {
             self.tracker.in_progress_resume_items_in_roots(&roots)
         };
 
-        let avail_w = (self.window_width
-            - if self.home_sidebar_collapsed {
-                68.0
-            } else {
-                HOME_SIDEBAR_WIDTH + 68.0
-            })
-        .max(360.0);
+        let pad_x = self.effective_home_pad_x() as u16;
+        let avail_w = self.effective_home_avail_w();
+        let card_gap: f32 = 20.0;
+        let h_cols = ((avail_w + card_gap) / 380.0).floor().max(1.0) as usize;
+        let h_card_w = ((avail_w - card_gap * (h_cols.saturating_sub(1) as f32)) / h_cols as f32)
+            .clamp(240.0, 420.0)
+            .min(avail_w);
 
         let mut content = Column::new()
             .spacing(34)
-            .padding([0, 34])
+            .padding([0, pad_x])
             .width(Length::Fill);
 
-        content = content.push(self.txt_bold("Reading Now").size(34).color(p.text_primary));
+        content = content.push(self.txt_bold("Reading Now").size(38).color(p.text_primary));
 
         // 1. Pick Up Where You Left Off
         if !resume_items.is_empty() {
-            let cols = ((avail_w + 24.0) / 356.0).floor().max(1.0) as usize;
-            let mut rows = Column::new().spacing(20);
-            for chunk in resume_items.chunks(cols) {
-                let mut r = Row::new().spacing(24);
+            let mut rows = Column::new().spacing(18);
+            for chunk in resume_items.chunks(h_cols) {
+                let mut r = Row::new().spacing(card_gap);
                 for item in chunk {
                     let cover = self.home_chapter_covers.get(&item.chapter_path);
                     let when = aether_core::tracking::format_relative_timestamp(
@@ -629,12 +759,22 @@ impl AetherApp {
 
                     let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                         iced_image(handle.clone())
-                            .width(Length::Fixed(86.0))
-                            .height(Length::Fixed(124.0))
+                            .width(Length::Fixed(96.0))
+                            .height(Length::Fixed(138.0))
                             .content_fit(ContentFit::Fill)
                             .into()
                     } else {
-                        self.fixed_cover_placeholder(p, IconKind::Book, 86.0, 124.0, 10.0)
+                        self.fixed_cover_placeholder(
+                            p,
+                            if is_novels {
+                                IconKind::Novel
+                            } else {
+                                IconKind::Book
+                            },
+                            96.0,
+                            138.0,
+                            11.0,
+                        )
                     };
 
                     let fill_p = (ratio * 1000.0).round() as u16;
@@ -642,8 +782,10 @@ impl AetherApp {
                     let prog_bar = container(
                         row![
                             container(horizontal_space())
-                                .width(Length::FillPortion(fill_p.max(if ratio > 0.0 { 1 } else { 0 })))
-                                .height(Length::Fixed(3.5))
+                                .width(Length::FillPortion(
+                                    fill_p.max(if ratio > 0.0 { 1 } else { 0 })
+                                ))
+                                .height(Length::Fixed(4.0))
                                 .style(move |_| container::Style {
                                     background: Some(Background::Color(p.accent)),
                                     border: Border {
@@ -654,13 +796,13 @@ impl AetherApp {
                                 }),
                             container(horizontal_space())
                                 .width(Length::FillPortion(rest_p.max(1)))
-                                .height(Length::Fixed(3.5)),
+                                .height(Length::Fixed(4.0)),
                         ]
                         .width(Length::Fill)
-                        .height(Length::Fixed(3.5)),
+                        .height(Length::Fixed(4.0)),
                     )
-                    .width(Length::Fixed(196.0))
-                    .height(Length::Fixed(3.5))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(4.0))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
                         border: Border {
@@ -670,37 +812,59 @@ impl AetherApp {
                         ..Default::default()
                     });
 
+                    let more_btn = tip(
+                        button(icon(IconKind::MoreHorizontal, 18.0))
+                            .padding([6, 6])
+                            .style(icon_button_style(p))
+                            .on_press(Message::OpenHomeChapterContextMenu {
+                                folder_path: PathBuf::from(&item.folder_path),
+                                chapter_path: item.chapter_path.clone(),
+                                title: item.chapter_title.clone(),
+                                completed: false,
+                            }),
+                        "Actions",
+                        iced::widget::tooltip::Position::Top,
+                    );
+
                     r = r.push(
-                        button(
-                            row![
-                                thumb,
-                                column![
-                                    self.txt_bold(Self::truncate_home_title(&item.chapter_title, 22))
-                                        .size(15)
+                        row![
+                            button(
+                                row![
+                                    thumb,
+                                    column![
+                                        self.txt_bold(Self::truncate_home_title(
+                                            &item.chapter_title,
+                                            20
+                                        ))
+                                        .size(17)
                                         .color(p.text_primary)
                                         .wrapping(Wrapping::None),
-                                    self.txt(Self::truncate_home_title(&item.folder_name, 24))
-                                        .size(13)
-                                        .color(p.text_muted)
-                                        .wrapping(Wrapping::None),
-                                    self.txt(when).size(12).color(p.text_muted),
-                                    self.txt_med(pct_label).size(13).color(p.accent),
-                                    prog_bar,
+                                        self.txt(Self::truncate_home_title(&item.folder_name, 22))
+                                            .size(15)
+                                            .color(p.text_muted)
+                                            .wrapping(Wrapping::None),
+                                        self.txt(when).size(13).color(p.text_muted),
+                                        self.txt_med(pct_label).size(14).color(p.accent),
+                                        prog_bar,
+                                    ]
+                                    .spacing(5)
+                                    .width(Length::Fill)
+                                    .align_x(Alignment::Start),
                                 ]
-                                .spacing(5)
-                                .width(Length::Fill)
-                                .align_x(Alignment::Start),
-                            ]
-                            .spacing(16)
-                            .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fixed(332.0))
-                        .padding(6)
-                        .style(floating_item_style(p))
-                        .on_press(Message::OpenChapterDirect {
-                            folder_path: PathBuf::from(&item.folder_path),
-                            chapter_path: item.chapter_path.clone(),
-                        }),
+                                .spacing(16)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding(6)
+                            .style(floating_item_style(p))
+                            .on_press(Message::OpenChapterDirect {
+                                folder_path: PathBuf::from(&item.folder_path),
+                                chapter_path: item.chapter_path.clone(),
+                            }),
+                            more_btn,
+                        ]
+                        .width(Length::Fixed(h_card_w))
+                        .align_y(Alignment::Center),
                     );
                 }
                 rows = rows.push(r);
@@ -709,7 +873,7 @@ impl AetherApp {
             content = content.push(
                 column![
                     self.txt_bold("Pick Up Where You Left Off")
-                        .size(22)
+                        .size(25)
                         .color(p.text_primary),
                     rows,
                 ]
@@ -717,60 +881,87 @@ impl AetherApp {
             );
         }
 
-        // 2. Dynamic Next Up (omitted when empty so sections below move up)
+        // 2. Dynamic Next Up
         if !self.home_next_up.is_empty() {
-            let cols = ((avail_w + 24.0) / 350.0).floor().max(1.0) as usize;
-            let mut rows = Column::new().spacing(20);
-            for chunk in self.home_next_up.chunks(cols) {
-                let mut r = Row::new().spacing(24);
+            let mut rows = Column::new().spacing(18);
+            for chunk in self.home_next_up.chunks(h_cols) {
+                let mut r = Row::new().spacing(card_gap);
                 for item in chunk {
                     let cover = self.home_chapter_covers.get(&item.chapter_path);
                     let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                         iced_image(handle.clone())
-                            .width(Length::Fixed(86.0))
-                            .height(Length::Fixed(124.0))
+                            .width(Length::Fixed(96.0))
+                            .height(Length::Fixed(138.0))
                             .content_fit(ContentFit::Fill)
                             .into()
                     } else {
-                        self.fixed_cover_placeholder(p, IconKind::Play, 86.0, 124.0, 10.0)
+                        self.fixed_cover_placeholder(p, IconKind::Play, 96.0, 138.0, 11.0)
                     };
 
+                    let more_btn = tip(
+                        button(icon(IconKind::MoreHorizontal, 18.0))
+                            .padding([6, 6])
+                            .style(icon_button_style(p))
+                            .on_press(Message::OpenHomeChapterContextMenu {
+                                folder_path: item.folder_path.clone(),
+                                chapter_path: item.chapter_path.clone(),
+                                title: item.chapter_title.clone(),
+                                completed: false,
+                            }),
+                        "Actions",
+                        iced::widget::tooltip::Position::Top,
+                    );
+
                     r = r.push(
-                        button(
-                            row![
-                                thumb,
-                                column![
-                                    self.txt_bold(Self::truncate_home_title(&item.chapter_title, 22))
-                                        .size(15)
+                        row![
+                            button(
+                                row![
+                                    thumb,
+                                    column![
+                                        self.txt_bold(Self::truncate_home_title(
+                                            &item.chapter_title,
+                                            20
+                                        ))
+                                        .size(17)
                                         .color(p.text_primary)
                                         .wrapping(Wrapping::None),
-                                    self.txt(Self::truncate_home_title(&item.folder_name, 24))
+                                        self.txt(Self::truncate_home_title(&item.folder_name, 22))
+                                            .size(15)
+                                            .color(p.text_muted)
+                                            .wrapping(Wrapping::None),
+                                        self.txt(format!(
+                                            "After {}",
+                                            Self::truncate_home_title(&item.last_finished_title, 18)
+                                        ))
                                         .size(13)
                                         .color(p.text_muted)
                                         .wrapping(Wrapping::None),
-                                    self.txt(format!(
-                                        "After {}",
-                                        Self::truncate_home_title(&item.last_finished_title, 18)
-                                    ))
-                                    .size(12)
-                                    .color(p.text_muted)
-                                    .wrapping(Wrapping::None),
-                                    self.txt_med("Next Chapter").size(13).color(p.accent),
+                                        self.txt_med(if is_novels {
+                                            "Next Volume"
+                                        } else {
+                                            "Next Chapter"
+                                        })
+                                        .size(14)
+                                        .color(p.accent),
+                                    ]
+                                    .spacing(5)
+                                    .width(Length::Fill)
+                                    .align_x(Alignment::Start),
                                 ]
-                                .spacing(5)
-                                .width(Length::Fill)
-                                .align_x(Alignment::Start),
-                            ]
-                            .spacing(16)
-                            .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fixed(326.0))
-                        .padding(6)
-                        .style(floating_item_style(p))
-                        .on_press(Message::OpenChapterDirect {
-                            folder_path: item.folder_path.clone(),
-                            chapter_path: item.chapter_path.clone(),
-                        }),
+                                .spacing(16)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding(6)
+                            .style(floating_item_style(p))
+                            .on_press(Message::OpenChapterDirect {
+                                folder_path: item.folder_path.clone(),
+                                chapter_path: item.chapter_path.clone(),
+                            }),
+                            more_btn,
+                        ]
+                        .width(Length::Fixed(h_card_w))
+                        .align_y(Alignment::Center),
                     );
                 }
                 rows = rows.push(r);
@@ -778,19 +969,18 @@ impl AetherApp {
 
             content = content.push(
                 column![
-                    self.txt_bold("Next Up").size(22).color(p.text_primary),
+                    self.txt_bold("Next Up").size(25).color(p.text_primary),
                     rows,
                 ]
                 .spacing(16),
             );
         }
 
-        // 3. New Chapters (Find's exact 7-day window per series)
+        // 3. New Chapters / New Books
         if !self.home_new_chapters.is_empty() {
-            let cols = ((avail_w + 24.0) / 350.0).floor().max(1.0) as usize;
-            let mut rows = Column::new().spacing(20);
-            for chunk in self.home_new_chapters.chunks(cols) {
-                let mut r = Row::new().spacing(24);
+            let mut rows = Column::new().spacing(18);
+            for chunk in self.home_new_chapters.chunks(h_cols) {
+                let mut r = Row::new().spacing(card_gap);
                 for nb in chunk {
                     let cover = self.home_chapter_covers.get(&nb.latest_chapter_path);
                     let when = aether_core::tracking::format_relative_timestamp(
@@ -799,55 +989,81 @@ impl AetherApp {
                     );
                     let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                         iced_image(handle.clone())
-                            .width(Length::Fixed(86.0))
-                            .height(Length::Fixed(124.0))
+                            .width(Length::Fixed(96.0))
+                            .height(Length::Fixed(138.0))
                             .content_fit(ContentFit::Fill)
                             .into()
                     } else {
-                        self.fixed_cover_placeholder(p, IconKind::Book, 86.0, 124.0, 10.0)
+                        self.fixed_cover_placeholder(
+                            p,
+                            if is_novels {
+                                IconKind::Novel
+                            } else {
+                                IconKind::Book
+                            },
+                            96.0,
+                            138.0,
+                            11.0,
+                        )
                     };
 
+                    let more_btn = tip(
+                        button(icon(IconKind::MoreHorizontal, 18.0))
+                            .padding([6, 6])
+                            .style(icon_button_style(p))
+                            .on_press(Message::OpenSeriesContextMenu {
+                                folder_path: nb.folder_path.clone(),
+                            }),
+                        "Actions",
+                        iced::widget::tooltip::Position::Top,
+                    );
+
                     r = r.push(
-                        button(
-                            row![
-                                thumb,
-                                column![
-                                    container(
-                                        self.txt_bold(&nb.badge).size(10).color(p.accent_text),
-                                    )
-                                    .padding([2, 7])
-                                    .style(move |_| container::Style {
-                                        background: Some(Background::Color(p.accent)),
-                                        border: Border {
-                                            radius: 5.0.into(),
+                        row![
+                            button(
+                                row![
+                                    thumb,
+                                    column![
+                                        container(
+                                            self.txt_bold(&nb.badge).size(11).color(p.accent_text),
+                                        )
+                                        .padding([3, 8])
+                                        .style(move |_| container::Style {
+                                            background: Some(Background::Color(p.accent)),
+                                            border: Border {
+                                                radius: 6.0.into(),
+                                                ..Default::default()
+                                            },
                                             ..Default::default()
-                                        },
-                                        ..Default::default()
-                                    }),
-                                    self.txt_bold(Self::truncate_home_title(&nb.headline, 22))
-                                        .size(15)
-                                        .color(p.text_primary)
-                                        .wrapping(Wrapping::None),
-                                    self.txt(Self::truncate_home_title(&nb.folder_name, 24))
-                                        .size(13)
-                                        .color(p.text_muted)
-                                        .wrapping(Wrapping::None),
-                                    self.txt(when).size(12).color(p.text_muted),
+                                        }),
+                                        self.txt_bold(Self::truncate_home_title(&nb.headline, 20))
+                                            .size(17)
+                                            .color(p.text_primary)
+                                            .wrapping(Wrapping::None),
+                                        self.txt(Self::truncate_home_title(&nb.folder_name, 22))
+                                            .size(15)
+                                            .color(p.text_muted)
+                                            .wrapping(Wrapping::None),
+                                        self.txt(when).size(13).color(p.text_muted),
+                                    ]
+                                    .spacing(5)
+                                    .width(Length::Fill)
+                                    .align_x(Alignment::Start),
                                 ]
-                                .spacing(5)
-                                .width(Length::Fill)
-                                .align_x(Alignment::Start),
-                            ]
-                            .spacing(16)
-                            .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fixed(326.0))
-                        .padding(6)
-                        .style(floating_item_style(p))
-                        .on_press(Message::OpenTrackedSeries {
-                            folder_path: nb.folder_path.clone(),
-                            resume_directly: false,
-                        }),
+                                .spacing(16)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding(6)
+                            .style(floating_item_style(p))
+                            .on_press(Message::OpenTrackedSeries {
+                                folder_path: nb.folder_path.clone(),
+                                resume_directly: false,
+                            }),
+                            more_btn,
+                        ]
+                        .width(Length::Fixed(h_card_w))
+                        .align_y(Alignment::Center),
                     );
                 }
                 rows = rows.push(r);
@@ -856,9 +1072,15 @@ impl AetherApp {
             content = content.push(
                 column![
                     row![
-                        self.txt_bold("New Chapters").size(22).color(p.text_primary),
+                        self.txt_bold(if is_novels {
+                            "New Books"
+                        } else {
+                            "New Chapters"
+                        })
+                        .size(25)
+                        .color(p.text_primary),
                         horizontal_space(),
-                        self.txt_med("Last 7 days").size(13).color(p.accent),
+                        self.txt_med("Last 7 days").size(14).color(p.accent),
                     ]
                     .align_y(Alignment::Center),
                     rows,
@@ -867,15 +1089,21 @@ impl AetherApp {
             );
         }
 
-        // 4. Your Manga
+        // 4. Your Manga / Your Novels (5-column responsive grid)
         if !self.home_catalog.is_empty() {
             content = content.push(
                 column![
                     row![
-                        self.txt_bold("Your Manga").size(22).color(p.text_primary),
+                        self.txt_bold(if is_novels {
+                            "Your Novels"
+                        } else {
+                            "Your Manga"
+                        })
+                        .size(25)
+                        .color(p.text_primary),
                         horizontal_space(),
-                        button(self.txt_med("See All").size(13).color(p.accent))
-                            .padding([4, 6])
+                        button(self.txt_med("See All").size(15).color(p.accent))
+                            .padding([4, 8])
                             .style(icon_button_style(p))
                             .on_press(Message::SelectMangaRoot(None)),
                     ]
@@ -883,13 +1111,13 @@ impl AetherApp {
                     .align_y(Alignment::Center),
                     self.view_manga_poster_grid(p, &self.home_catalog, avail_w),
                 ]
-                .spacing(16),
+                .spacing(18),
             );
         } else if resume_items.is_empty() {
             content = content.push(self.view_empty_library_cta(p));
         }
 
-        content = content.push(vertical_space().height(Length::Fixed(28.0)));
+        content = content.push(vertical_space().height(Length::Fixed(34.0)));
 
         scrollable(content)
             .width(Length::Fill)
@@ -898,13 +1126,9 @@ impl AetherApp {
     }
 
     fn view_home_favorites(&self, p: UiPalette) -> Element<'_, Message> {
-        let avail_w = (self.window_width
-            - if self.home_sidebar_collapsed {
-                68.0
-            } else {
-                HOME_SIDEBAR_WIDTH + 68.0
-            })
-        .max(360.0);
+        let is_novels = self.library_section == LibrarySection::Novels;
+        let pad_x = self.effective_home_pad_x() as u16;
+        let avail_w = self.effective_home_avail_w();
 
         let fav_works: Vec<MangaWorkSummary> = self
             .home_catalog
@@ -918,35 +1142,34 @@ impl AetherApp {
             .iter()
             .map(PathBuf::from)
             .filter(|fp| {
-                fp.is_file()
-                    && crate::app::library::library_item_kind_for_path(fp).is_some()
+                fp.is_file() && crate::app::library::library_item_kind_for_path(fp).is_some()
             })
             .collect();
 
         let mut content = Column::new()
             .spacing(28)
-            .padding([0, 34])
+            .padding([0, pad_x])
             .width(Length::Fill);
 
-        content = content.push(self.txt_bold("Favorites").size(34).color(p.text_primary));
+        content = content.push(self.txt_bold("Favorites").size(38).color(p.text_primary));
 
         if fav_works.is_empty() && fav_chapters.is_empty() {
             content = content.push(
                 container(
                     column![
-                        icon(IconKind::StarOutline, 32.0),
+                        icon(IconKind::StarOutline, 36.0),
                         self.txt_semi("No favorites yet")
-                            .size(17)
+                            .size(18)
                             .color(p.text_primary),
-                        self.txt("Right-click any manga series or chapter and choose Add to Favorites. Synced with Find & Web.")
-                            .size(13)
+                        self.txt("Tap ⋯ on any series or chapter and choose Add to Favorites.")
+                            .size(14)
                             .color(p.text_muted),
                     ]
-                    .spacing(8)
+                    .spacing(10)
                     .align_x(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([48, 24])
+                .padding([52, 24])
                 .align_x(Horizontal::Center)
                 .style(grouped_card_style(p)),
             );
@@ -955,15 +1178,17 @@ impl AetherApp {
         if !fav_works.is_empty() {
             content = content.push(
                 column![
-                    self.txt_bold("Series").size(22).color(p.text_primary),
+                    self.txt_bold(if is_novels { "Novels" } else { "Series" })
+                        .size(25)
+                        .color(p.text_primary),
                     self.view_manga_poster_grid(p, &fav_works, avail_w),
                 ]
-                .spacing(14),
+                .spacing(16),
             );
         }
 
         if !fav_chapters.is_empty() {
-            let mut ch_col = Column::new().spacing(8);
+            let mut ch_col = Column::new().spacing(10);
             for fp in &fav_chapters {
                 let title = fp
                     .file_stem()
@@ -978,12 +1203,12 @@ impl AetherApp {
                 let cover = self.home_chapter_covers.get(fp);
                 let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                     iced_image(handle.clone())
-                        .width(Length::Fixed(54.0))
-                        .height(Length::Fixed(78.0))
+                        .width(Length::Fixed(62.0))
+                        .height(Length::Fixed(88.0))
                         .content_fit(ContentFit::Fill)
                         .into()
                 } else {
-                    self.fixed_cover_placeholder(p, IconKind::Book, 54.0, 78.0, 8.0)
+                    self.fixed_cover_placeholder(p, IconKind::Book, 62.0, 88.0, 9.0)
                 };
                 let folder = fp.parent().map(PathBuf::from).unwrap_or_default();
                 ch_col = ch_col.push(
@@ -993,45 +1218,52 @@ impl AetherApp {
                                 thumb,
                                 column![
                                     self.txt_bold(Self::truncate_home_title(&title, 42))
-                                        .size(15)
+                                        .size(16)
                                         .color(p.text_primary)
                                         .wrapping(Wrapping::None),
                                     self.txt(format!("{} · {}", series_name, badge))
-                                        .size(13)
+                                        .size(14)
                                         .color(p.text_muted)
                                         .wrapping(Wrapping::None),
                                 ]
                                 .spacing(4)
                                 .width(Length::Fill),
                             ]
-                            .spacing(14)
+                            .spacing(16)
                             .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
                         .padding(8)
                         .style(floating_item_style(p))
                         .on_press(Message::OpenChapterDirect {
-                            folder_path: folder,
+                            folder_path: folder.clone(),
                             chapter_path: fp.clone(),
                         }),
-                        button(icon(IconKind::StarFilled, 14.0))
+                        button(icon(IconKind::MoreHorizontal, 18.0))
                             .padding([8, 10])
                             .style(icon_button_style(p))
-                            .on_press(Message::ContextToggleFavorite(fp.clone())),
+                            .on_press(Message::OpenHomeChapterContextMenu {
+                                folder_path: folder,
+                                chapter_path: fp.clone(),
+                                title,
+                                completed: false,
+                            }),
                     ]
                     .align_y(Alignment::Center),
                 );
             }
             content = content.push(
                 column![
-                    self.txt_bold("Chapters").size(22).color(p.text_primary),
+                    self.txt_bold(if is_novels { "Volumes" } else { "Chapters" })
+                        .size(25)
+                        .color(p.text_primary),
                     ch_col,
                 ]
-                .spacing(12),
+                .spacing(14),
             );
         }
 
-        content = content.push(vertical_space().height(Length::Fixed(28.0)));
+        content = content.push(vertical_space().height(Length::Fixed(34.0)));
 
         scrollable(content)
             .width(Length::Fill)
@@ -1040,6 +1272,9 @@ impl AetherApp {
     }
 
     fn view_home_search(&self, p: UiPalette) -> Element<'_, Message> {
+        let is_novels = self.library_section == LibrarySection::Novels;
+        let pad_x = self.effective_home_pad_x() as u16;
+        let avail_w = self.effective_home_avail_w();
         let q = self.home_search_query.trim().to_lowercase();
         let filtered: Vec<MangaWorkSummary> = self
             .home_catalog
@@ -1052,45 +1287,48 @@ impl AetherApp {
             .cloned()
             .collect();
 
-        let avail_w = (self.window_width
-            - if self.home_sidebar_collapsed {
-                68.0
-            } else {
-                HOME_SIDEBAR_WIDTH + 68.0
-            })
-        .max(360.0);
-
         let content = column![
-            self.txt_bold("Search").size(34).color(p.text_primary),
-            text_input("Search manga series...", &self.home_search_query)
-                .on_input(Message::HomeSearchChanged)
-                .padding([10, 14])
-                .size(14)
-                .style(move |_, _| text_input::Style {
-                    background: Background::Color(p.bg_card),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 10.0.into(),
-                    },
-                    icon: p.text_muted,
-                    placeholder: p.text_muted,
-                    value: p.text_primary,
-                    selection: p.bg_selected,
-                })
-                .width(Length::Fixed((avail_w * 0.58).clamp(280.0, 560.0))),
+            self.txt_bold("Search").size(38).color(p.text_primary),
+            text_input(
+                if is_novels {
+                    "Search novels..."
+                } else {
+                    "Search manga series..."
+                },
+                &self.home_search_query
+            )
+            .on_input(Message::HomeSearchChanged)
+            .padding([12, 16])
+            .size(15)
+            .style(move |_, _| text_input::Style {
+                background: Background::Color(p.bg_card),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 12.0.into(),
+                },
+                icon: p.text_muted,
+                placeholder: p.text_muted,
+                value: p.text_primary,
+                selection: p.bg_selected,
+            })
+            .width(Length::Fixed((avail_w * 0.6).clamp(240.0, 560.0))),
             if filtered.is_empty() {
                 Element::from(
-                    self.txt("No matching manga found.")
-                        .size(14)
-                        .color(p.text_muted),
+                    self.txt(if is_novels {
+                        "No matching novels found."
+                    } else {
+                        "No matching manga found."
+                    })
+                    .size(15)
+                    .color(p.text_muted),
                 )
             } else {
                 self.view_manga_poster_grid(p, &filtered, avail_w)
             },
         ]
-        .spacing(22)
-        .padding([0, 34])
+        .spacing(24)
+        .padding([0, pad_x])
         .width(Length::Fill);
 
         scrollable(content)
@@ -1100,12 +1338,21 @@ impl AetherApp {
     }
 
     fn view_home_all_manga(&self, p: UiPalette) -> Element<'_, Message> {
+        let is_novels = self.library_section == LibrarySection::Novels;
+        let pad_x = self.effective_home_pad_x() as u16;
+        let avail_w = self.effective_home_avail_w();
         let heading = self
             .home_selected_root
             .as_ref()
             .and_then(|r| r.file_name())
             .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "All Manga".into());
+            .unwrap_or_else(|| {
+                if is_novels {
+                    "All Novels".into()
+                } else {
+                    "All Manga".into()
+                }
+            });
 
         let filtered: Vec<MangaWorkSummary> = self
             .home_catalog
@@ -1131,39 +1378,35 @@ impl AetherApp {
             .cloned()
             .collect();
 
-        let avail_w = (self.window_width
-            - if self.home_sidebar_collapsed {
-                68.0
-            } else {
-                HOME_SIDEBAR_WIDTH + 68.0
-            })
-        .max(360.0);
-
         let filter_pill = |mode: HomeCatalogFilter, label: &'static str| {
-            button(self.txt_med(label).size(12))
-                .padding([6, 13])
+            button(self.txt_med(label).size(14))
+                .padding([7, 15])
                 .style(pill_toggle_style(p, self.home_catalog_filter == mode))
                 .on_press(Message::SetHomeCatalogFilter(mode))
         };
 
         let mut content = column![
             row![
-                self.txt_bold(heading).size(34).color(p.text_primary),
+                self.txt_bold(heading).size(38).color(p.text_primary),
                 self.txt(format!("{}", filtered.len()))
-                    .size(16)
+                    .size(18)
                     .color(p.text_muted),
                 horizontal_space(),
                 button(
                     row![
-                        icon(IconKind::PlusFolder, 14.0),
-                        self.txt_med("Add Folder").size(13).color(p.accent),
+                        icon(IconKind::PlusFolder, 16.0),
+                        self.txt_med("Add Folder").size(14).color(p.accent),
                     ]
-                    .spacing(7)
+                    .spacing(8)
                     .align_y(Alignment::Center),
                 )
-                .padding([7, 13])
+                .padding([9, 15])
                 .style(pill_button_style(p))
-                .on_press(Message::AddMangaRootFolder),
+                .on_press(if is_novels {
+                    Message::AddNovelRootFolder
+                } else {
+                    Message::AddMangaRootFolder
+                }),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -1173,10 +1416,10 @@ impl AetherApp {
                 filter_pill(HomeCatalogFilter::InProgress, "In Progress"),
                 filter_pill(HomeCatalogFilter::Unread, "Unread"),
             ]
-            .spacing(8),
+            .spacing(10),
         ]
-        .spacing(22)
-        .padding([0, 34])
+        .spacing(24)
+        .padding([0, pad_x])
         .width(Length::Fill);
 
         if filtered.is_empty() {
@@ -1185,7 +1428,7 @@ impl AetherApp {
             content = content.push(self.view_manga_poster_grid(p, &filtered, avail_w));
         }
 
-        content = content.push(vertical_space().height(Length::Fixed(28.0)));
+        content = content.push(vertical_space().height(Length::Fixed(34.0)));
 
         scrollable(content)
             .width(Length::Fill)
@@ -1195,6 +1438,8 @@ impl AetherApp {
 
     fn view_home_history(&self, p: UiPalette) -> Element<'_, Message> {
         let now_secs = aether_core::tracking::current_unix_secs();
+        let pad_x = self.effective_home_pad_x() as u16;
+        let avail_w = self.effective_home_avail_w();
         let q = self.history_search_query.trim().to_lowercase();
         let items: Vec<_> = self
             .tracker
@@ -1208,16 +1453,16 @@ impl AetherApp {
             .collect();
 
         let mut content = Column::new()
-            .spacing(20)
-            .padding([0, 34])
+            .spacing(22)
+            .padding([0, pad_x])
             .width(Length::Fill);
 
         content = content
             .push(
                 row![
-                    self.txt_bold("History").size(34).color(p.text_primary),
+                    self.txt_bold("History").size(38).color(p.text_primary),
                     self.txt(format!("{}", items.len()))
-                        .size(16)
+                        .size(18)
                         .color(p.text_muted),
                     horizontal_space(),
                 ]
@@ -1227,45 +1472,45 @@ impl AetherApp {
             .push(
                 text_input("Search history...", &self.history_search_query)
                     .on_input(Message::HistorySearchChanged)
-                    .padding([9, 14])
-                    .size(14)
+                    .padding([11, 16])
+                    .size(15)
                     .style(move |_, _| text_input::Style {
                         background: Background::Color(p.bg_card),
                         border: Border {
                             color: Color::TRANSPARENT,
                             width: 0.0,
-                            radius: 10.0.into(),
+                            radius: 12.0.into(),
                         },
                         icon: p.text_muted,
                         placeholder: p.text_muted,
                         value: p.text_primary,
                         selection: p.bg_selected,
                     })
-                    .width(Length::Fixed(380.0)),
+                    .width(Length::Fixed((avail_w * 0.55).clamp(240.0, 460.0))),
             );
 
         if items.is_empty() {
             content = content.push(
                 container(
                     column![
-                        icon(IconKind::Book, 32.0),
+                        icon(IconKind::Book, 36.0),
                         self.txt_semi("No matching history")
-                            .size(17)
+                            .size(18)
                             .color(p.text_primary),
-                        self.txt("Chapters you read from your Manga Library stay here with their thumbnails even if deleted.")
-                            .size(13)
+                        self.txt("Items you read from your Library stay here with their thumbnails even if deleted.")
+                            .size(14)
                             .color(p.text_muted),
                     ]
-                    .spacing(8)
+                    .spacing(10)
                     .align_x(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([48, 24])
+                .padding([52, 24])
                 .align_x(Horizontal::Center)
                 .style(grouped_card_style(p)),
             );
         } else {
-            let mut list_col = Column::new().spacing(8);
+            let mut list_col = Column::new().spacing(10);
             for entry in items.iter().take(200) {
                 let exists = Path::new(&entry.chapter_path).exists();
                 let when =
@@ -1276,20 +1521,19 @@ impl AetherApp {
                     .as_ref()
                     .and_then(|tf| self.history_covers.get(tf));
 
-                // NOTE: Fixed-size placeholder uses align_x/align_y (NOT Length::Fill!) to prevent infinite scroll height!
                 let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                     iced_image(handle.clone())
-                        .width(Length::Fixed(54.0))
-                        .height(Length::Fixed(78.0))
+                        .width(Length::Fixed(64.0))
+                        .height(Length::Fixed(92.0))
                         .content_fit(ContentFit::Fill)
                         .into()
                 } else {
-                    self.fixed_cover_placeholder(p, IconKind::Book, 54.0, 78.0, 8.0)
+                    self.fixed_cover_placeholder(p, IconKind::Book, 64.0, 92.0, 9.0)
                 };
 
                 let status_el: Element<'_, Message> = if entry.completed {
                     self.txt_med(format!("{} · Read", badge))
-                        .size(12)
+                        .size(13)
                         .color(Color::from_rgb8(48, 209, 88))
                         .into()
                 } else if entry.total_pages > 0 {
@@ -1304,12 +1548,12 @@ impl AetherApp {
                         entry.page + 1,
                         entry.total_pages
                     ))
-                    .size(12)
+                    .size(13)
                     .color(p.accent)
                     .into()
                 } else {
                     self.txt(format!("{} · P.{}", badge, entry.page + 1))
-                        .size(12)
+                        .size(13)
                         .color(p.text_muted)
                         .into()
                 };
@@ -1319,10 +1563,10 @@ impl AetherApp {
                     right_meta = right_meta.push(
                         container(
                             self.txt_med("Deleted")
-                                .size(11)
+                                .size(12)
                                 .color(Color::from_rgb8(255, 159, 10)),
                         )
-                        .padding([3, 8])
+                        .padding([3, 9])
                         .style(move |_| container::Style {
                             background: Some(Background::Color(Color::from_rgba(
                                 1.0, 0.62, 0.04, 0.16,
@@ -1340,20 +1584,20 @@ impl AetherApp {
                     thumb,
                     column![
                         self.txt_bold(Self::truncate_home_title(&entry.chapter_title, 42))
-                            .size(15)
+                            .size(17)
                             .color(if exists { p.text_primary } else { p.text_muted })
                             .wrapping(Wrapping::None),
                         self.txt(Self::truncate_home_title(&entry.folder_name, 42))
-                            .size(13)
+                            .size(14)
                             .color(p.text_muted)
                             .wrapping(Wrapping::None),
-                        self.txt(when).size(12).color(p.text_muted),
+                        self.txt(when).size(13).color(p.text_muted),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
                     right_meta,
                 ]
-                .spacing(14)
+                .spacing(16)
                 .align_y(Alignment::Center);
 
                 if exists {
@@ -1374,7 +1618,7 @@ impl AetherApp {
             content = content.push(list_col);
         }
 
-        content = content.push(vertical_space().height(Length::Fixed(28.0)));
+        content = content.push(vertical_space().height(Length::Fixed(34.0)));
 
         scrollable(content)
             .width(Length::Fill)
@@ -1382,17 +1626,28 @@ impl AetherApp {
             .into()
     }
 
+    /// 5-column desktop poster grid that dynamically reflows down cleanly in Hyprland tiling
+    /// without stretching cards horizontally or overflowing the window!
     fn view_manga_poster_grid<'a>(
         &'a self,
         p: UiPalette,
         works: &[MangaWorkSummary],
         avail_w: f32,
     ) -> Element<'a, Message> {
-        let cover_w: f32 = 192.0;
-        let cover_h: f32 = 272.0;
-        let item_w: f32 = cover_w + 12.0;
-        let gap: f32 = 20.0;
-        let cols = ((avail_w + gap) / (item_w + gap)).floor().max(1.0) as usize;
+        let gap: f32 = if self.window_width < 820.0 { 14.0 } else { 22.0 };
+        let min_item_w: f32 = if self.window_width < 700.0 { 144.0 } else { 200.0 };
+        let max_item_w: f32 = 278.0;
+        let max_cols: f32 = if avail_w > 1700.0 { 6.0 } else { 5.0 };
+
+        let cols = ((avail_w + gap) / (min_item_w + gap))
+            .floor()
+            .clamp(1.0, max_cols) as usize;
+        let item_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+            .clamp(132.0, max_item_w)
+            .min(avail_w)
+            .floor();
+        let cover_w = (item_w - 12.0).max(118.0);
+        let cover_h = (cover_w * 1.42).round();
 
         let mut grid = Column::new().spacing(24);
         for chunk in works.chunks(cols) {
@@ -1406,7 +1661,17 @@ impl AetherApp {
                             .content_fit(ContentFit::Fill)
                             .into()
                     } else {
-                        self.fixed_cover_placeholder(p, IconKind::Book, cover_w, cover_h, 12.0)
+                        self.fixed_cover_placeholder(
+                            p,
+                            if self.library_section == LibrarySection::Novels {
+                                IconKind::Novel
+                            } else {
+                                IconKind::Book
+                            },
+                            cover_w,
+                            cover_h,
+                            12.0,
+                        )
                     };
 
                 let meta_label = if work.total_chapters > 0 {
@@ -1415,58 +1680,54 @@ impl AetherApp {
                     work.root_label.clone()
                 };
 
-                let card = button(
+                let more_btn = tip(
+                    button(icon(IconKind::MoreHorizontal, 18.0))
+                        .padding([3, 6])
+                        .style(icon_button_style(p))
+                        .on_press(Message::OpenSeriesContextMenu {
+                            folder_path: work.folder_path.clone(),
+                        }),
+                    "Actions",
+                    iced::widget::tooltip::Position::Top,
+                );
+
+                let card = container(
                     column![
-                        poster,
+                        button(
+                            column![
+                                poster,
+                                self.txt_bold(Self::truncate_home_title(&work.display_name, 19))
+                                    .size(16)
+                                    .color(p.text_primary)
+                                    .wrapping(Wrapping::None),
+                            ]
+                            .spacing(8)
+                            .width(Length::Fixed(cover_w)),
+                        )
+                        .padding(0)
+                        .style(floating_item_style(p))
+                        .on_press(Message::OpenTrackedSeries {
+                            folder_path: work.folder_path.clone(),
+                            resume_directly: false,
+                        }),
                         row![
-                            self.txt_bold(Self::truncate_home_title(&work.display_name, 17))
-                                .size(15)
-                                .color(p.text_primary)
+                            self.txt(meta_label)
+                                .size(13)
+                                .color(p.text_muted)
                                 .wrapping(Wrapping::None),
                             horizontal_space(),
-                            tip(
-                                button(icon(
-                                    if work.is_favorite {
-                                        IconKind::StarFilled
-                                    } else if work.pinned {
-                                        IconKind::PinFilled
-                                    } else {
-                                        IconKind::Pin
-                                    },
-                                    13.0,
-                                ))
-                                .padding([2, 4])
-                                .style(icon_button_style(p))
-                                .on_press(Message::TogglePinFolder(work.folder_path.clone())),
-                                if work.pinned {
-                                    "Unpin Series"
-                                } else {
-                                    "Pin Series"
-                                },
-                                iced::widget::tooltip::Position::Top,
-                            ),
+                            more_btn,
                         ]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fixed(cover_w)),
-                        self.txt(meta_label).size(13).color(p.text_muted),
+                        .width(Length::Fixed(cover_w))
+                        .align_y(Alignment::Center),
                     ]
-                    .spacing(7)
+                    .spacing(2)
                     .width(Length::Fixed(cover_w)),
                 )
                 .width(Length::Fixed(item_w))
-                .padding(6)
-                .style(floating_item_style(p))
-                .on_press(Message::OpenTrackedSeries {
-                    folder_path: work.folder_path.clone(),
-                    resume_directly: false,
-                });
+                .padding(6);
 
-                let wrapped = mouse_area(card).on_right_press(Message::OpenSeriesContextMenu {
-                    folder_path: work.folder_path.clone(),
-                });
-
-                r = r.push(wrapped);
+                r = r.push(card);
             }
             grid = grid.push(r);
         }
@@ -1475,45 +1736,69 @@ impl AetherApp {
     }
 
     fn view_empty_library_cta(&self, p: UiPalette) -> Element<'_, Message> {
+        let is_novels = self.library_section == LibrarySection::Novels;
         container(
             column![
-                icon(IconKind::Book, 36.0),
-                self.txt_bold("Your Manga & PDF Reader")
-                    .size(21)
-                    .color(p.text_primary),
-                self.txt("Add a Manga folder, open a PDF/CBZ, or drop any image anywhere to view it instantly.")
-                    .size(13)
-                    .color(p.text_muted),
+                icon(
+                    if is_novels {
+                        IconKind::Novel
+                    } else {
+                        IconKind::Book
+                    },
+                    42.0
+                ),
+                self.txt_bold(if is_novels {
+                    "Your Novels & Light Novel Reader"
+                } else {
+                    "Your Manga & PDF Reader"
+                })
+                .size(23)
+                .color(p.text_primary),
+                self.txt(if is_novels {
+                    "Add a Novels folder to read PDFs and CBZs with smart dark mode that keeps illustrations intact."
+                } else {
+                    "Add a Manga folder, open a PDF/CBZ, or drop any image anywhere to view it instantly."
+                })
+                .size(14)
+                .color(p.text_muted),
                 row![
                     button(
                         row![
-                            icon(IconKind::PlusFolder, 15.0),
-                            self.txt_semi("Add Manga Folder")
-                                .size(13)
-                                .color(p.accent),
+                            icon(IconKind::PlusFolder, 16.0),
+                            self.txt_semi(if is_novels {
+                                "Add Novel Folder"
+                            } else {
+                                "Add Manga Folder"
+                            })
+                            .size(14)
+                            .color(p.accent),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .padding([10, 18])
+                    .padding([11, 20])
                     .style(pill_button_style(p))
-                    .on_press(Message::AddMangaRootFolder),
+                    .on_press(if is_novels {
+                        Message::AddNovelRootFolder
+                    } else {
+                        Message::AddMangaRootFolder
+                    }),
                     button(
-                        row![icon(IconKind::OpenFile, 15.0), self.txt("Open File").size(13)]
+                        row![icon(IconKind::OpenFile, 16.0), self.txt("Open File").size(14)]
                             .spacing(8)
                             .align_y(Alignment::Center),
                     )
-                    .padding([10, 18])
+                    .padding([11, 20])
                     .style(pill_button_style(p))
                     .on_press(Message::RequestOpenFiles),
                 ]
                 .spacing(12),
             ]
-            .spacing(14)
+            .spacing(16)
             .align_x(Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([52, 24])
+        .padding([56, 24])
         .align_x(Horizontal::Center)
         .style(grouped_card_style(p))
         .into()

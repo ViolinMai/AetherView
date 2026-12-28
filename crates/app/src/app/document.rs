@@ -137,11 +137,15 @@ impl AetherApp {
         self.doc_last_zoom_instant = None;
         self.doc_last_tick_instant = None;
         self.doc_page_textures.clear();
+        self.doc_page_textures.shrink_to_fit();
         self.doc_inflight_pages.clear();
+        self.doc_inflight_pages.shrink_to_fit();
         self.doc_aspect_overrides.clear();
         self.doc_thumbs.clear();
         self.doc_thumb_view_map.clear();
+        self.doc_thumb_view_map.shrink_to_fit();
         self.doc_inflight_thumbs.clear();
+        self.doc_inflight_thumbs.shrink_to_fit();
         self.doc_outline.clear();
         self.doc_search_hits.clear();
         self.doc_search_current = 0;
@@ -150,6 +154,7 @@ impl AetherApp {
         if let Some(tok) = self.search_cancel_token.take() {
             tok.cancel();
         }
+        self.image_engine.cache.clear_full_memory();
         self.gpu_manager.clear_document_textures();
     }
 
@@ -455,14 +460,14 @@ impl AetherApp {
         };
 
         let center = self.current_doc_page_index();
-        // Evict far off-screen GPU textures to keep VRAM rock-steady.
+        // Tight sliding window keeps active reader RAM lean while keeping scrolling silky smooth.
         self.doc_page_textures
-            .retain(|&idx, _| idx.abs_diff(center) <= 6);
+            .retain(|&idx, _| idx.abs_diff(center) <= 3);
 
-        // Priority order: visible pages first, then predictive prefetch along scroll direction.
+        // Priority order: visible pages first, then compact predictive prefetch along scroll direction.
         let mut candidates: Vec<usize> = (vis_start..=vis_end).collect();
         if self.doc_scroll_velocity >= 0.0 {
-            for offset in 1..=3 {
+            for offset in 1..=2 {
                 if vis_end + offset < total {
                     candidates.push(vis_end + offset);
                 }
@@ -471,7 +476,7 @@ impl AetherApp {
                 candidates.push(vis_start - 1);
             }
         } else {
-            for offset in 1..=3 {
+            for offset in 1..=2 {
                 if vis_start >= offset {
                     candidates.push(vis_start - offset);
                 }
@@ -482,6 +487,7 @@ impl AetherApp {
         }
 
         let doc_id = self.doc_id;
+        let dark_mode = self.doc_dark_mode;
         let active_doc_id = self.active_doc_id.clone();
         let active_center = self.active_doc_center.clone();
         let mut tasks = Vec::new();
@@ -509,11 +515,22 @@ impl AetherApp {
                         if doc_id_guard.load(Ordering::Relaxed) != doc_id {
                             return None;
                         }
-                        if page_idx.abs_diff(center_guard.load(Ordering::Relaxed)) > 10 {
+                        if page_idx.abs_diff(center_guard.load(Ordering::Relaxed)) > 6 {
                             return None;
                         }
                         tokio::task::spawn_blocking(move || {
-                            pdf.render_page_surface(page_idx, dpi, rot).ok()
+                            let mut frame = pdf.render_page_surface(page_idx, dpi, rot).ok()?;
+                            if dark_mode {
+                                let mut buf = frame.rgba_pixels.to_vec();
+                                aether_image::apply_novel_dark_mode_rgba(
+                                    &mut buf,
+                                    frame.width,
+                                    frame.height,
+                                    &aether_image::DarkModeConfig::default(),
+                                );
+                                frame.rgba_pixels = bytes::Bytes::from(buf);
+                            }
+                            Some(frame)
                         })
                         .await
                         .ok()
@@ -544,13 +561,26 @@ impl AetherApp {
                         if doc_id_guard.load(Ordering::Relaxed) != doc_id {
                             return None;
                         }
-                        if page_idx.abs_diff(center_guard.load(Ordering::Relaxed)) > 10 {
+                        if page_idx.abs_diff(center_guard.load(Ordering::Relaxed)) > 6 {
                             return None;
                         }
-                        tokio::task::spawn_blocking(move || cbz.decode_page(page_idx, &eng).ok())
-                            .await
-                            .ok()
-                            .flatten()
+                        tokio::task::spawn_blocking(move || {
+                            let mut frame = cbz.decode_page(page_idx, &eng).ok()?;
+                            if dark_mode {
+                                let mut buf = frame.rgba_pixels.to_vec();
+                                aether_image::apply_novel_dark_mode_rgba(
+                                    &mut buf,
+                                    frame.width,
+                                    frame.height,
+                                    &aether_image::DarkModeConfig::default(),
+                                );
+                                frame.rgba_pixels = bytes::Bytes::from(buf);
+                            }
+                            Some(frame)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
                     },
                     move |opt| match opt {
                         Some(frame) => Message::DocPageRendered {

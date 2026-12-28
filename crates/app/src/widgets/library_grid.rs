@@ -13,15 +13,17 @@ use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::{Background, Border, Color, Element, Event, Length, Point, Rectangle, Shadow, Size};
 use std::collections::HashSet;
 
-pub const GRID_PADDING_X: f32 = 32.0;
-pub const GRID_PADDING_Y: f32 = 8.0;
+pub const GRID_PADDING_X: f32 = 34.0;
+pub const GRID_PADDING_Y: f32 = 10.0;
 pub const GRID_GAP: f32 = 24.0;
 pub const GRID_SCROLLBAR_W: f32 = 8.0;
-pub const MIN_CARD_W: f32 = 172.0;
-pub const MAX_CARD_W: f32 = 216.0;
+pub const MIN_CARD_W: f32 = 196.0;
+pub const MAX_CARD_W: f32 = 252.0;
 pub const COVER_ASPECT_H_OVER_W: f32 = 1.40;
-pub const CARD_FOOTER_H: f32 = 50.0;
-pub const CARD_RADIUS: f32 = 10.0;
+pub const CARD_FOOTER_H: f32 = 58.0;
+pub const CARD_RADIUS: f32 = 11.0;
+pub const MORE_BTN_W: f32 = 30.0;
+pub const MORE_BTN_H: f32 = 26.0;
 
 #[inline]
 fn shaping_for(s: &str) -> Shaping {
@@ -130,6 +132,26 @@ impl LibraryGridMetrics {
         let (_, y) = self.card_origin(clamped);
         let target = y + self.card_h as f64 * 0.5 - self.vp_h as f64 * 0.5;
         target.clamp(0.0, self.max_scroll())
+    }
+
+    pub fn more_button_rect(&self, card_rect: Rectangle) -> Rectangle {
+        let cover_bottom = card_rect.y + self.cover_h;
+        Rectangle::new(
+            Point::new(
+                card_rect.x + card_rect.width - MORE_BTN_W,
+                cover_bottom + 30.0,
+            ),
+            Size::new(MORE_BTN_W, MORE_BTN_H),
+        )
+    }
+
+    pub fn card_rect_for_pos(&self, bounds: Rectangle, item_pos: usize, scroll_y: f64) -> Rectangle {
+        let (cx, doc_cy) = self.card_origin(item_pos);
+        let cy = bounds.y + (doc_cy - scroll_y) as f32;
+        Rectangle::new(
+            Point::new(bounds.x + cx, cy),
+            Size::new(self.card_w, self.card_h),
+        )
     }
 
     pub fn hit_test(&self, pos: Point, bounds: Rectangle, scroll_y: f64) -> Option<usize> {
@@ -304,6 +326,17 @@ where
                     }
                     if let Some(item_pos) = metrics.hit_test(pos, bounds, self.scroll_y) {
                         let card = (self.card_for)(item_pos);
+                        let card_rect = metrics.card_rect_for_pos(bounds, item_pos, self.scroll_y);
+                        let more_rect = metrics.more_button_rect(card_rect);
+                        if !self.select_mode && more_rect.contains(pos) {
+                            shell.publish(Message::OpenChapterContextMenu {
+                                entry_index: card.entry_index,
+                                shift: false,
+                                x: more_rect.x,
+                                y: more_rect.y + more_rect.height + 4.0,
+                            });
+                            return iced::event::Status::Captured;
+                        }
                         if self.select_mode || state.modifiers.command() || state.modifiers.shift() {
                             shell.publish(Message::LibrarySelectItem {
                                 entry_index: card.entry_index,
@@ -775,8 +808,8 @@ where
                 renderer.fill_text(
                     Text {
                         content: ltr_title,
-                        bounds: Size::new(cover_rect.width, 20.0),
-                        size: iced::Pixels(14.0),
+                        bounds: Size::new(cover_rect.width, 22.0),
+                        size: iced::Pixels(16.0),
                         line_height: LineHeight::default(),
                         font: font_bold,
                         horizontal_alignment: Horizontal::Left,
@@ -784,7 +817,7 @@ where
                         shaping: title_shaping,
                         wrapping: Wrapping::None,
                     },
-                    Point::new(cover_rect.x, text_top + 9.0),
+                    Point::new(cover_rect.x, text_top + 10.0),
                     if data.is_completed {
                         self.text_muted
                     } else if data.is_active {
@@ -795,13 +828,15 @@ where
                     clip_root,
                 );
 
+                let more_rect = metrics.more_button_rect(card_rect);
+                let meta_w = (cover_rect.width - if self.select_mode { 0.0 } else { MORE_BTN_W + 4.0 }).max(40.0);
                 let ltr_meta = crate::ui::force_ltr_str(&data.meta_line);
                 let meta_shaping = shaping_for(&ltr_meta);
                 renderer.fill_text(
                     Text {
                         content: ltr_meta,
-                        bounds: Size::new(cover_rect.width, 16.0),
-                        size: iced::Pixels(12.0),
+                        bounds: Size::new(meta_w, 20.0),
+                        size: iced::Pixels(13.0),
                         line_height: LineHeight::default(),
                         font: font_regular,
                         horizontal_alignment: Horizontal::Left,
@@ -809,10 +844,47 @@ where
                         shaping: meta_shaping,
                         wrapping: Wrapping::None,
                     },
-                    Point::new(cover_rect.x, text_top + 28.0),
+                    Point::new(cover_rect.x, text_top + 33.0),
                     self.text_muted,
                     clip_root,
                 );
+
+                if !self.select_mode {
+                    let more_hovered = cursor.is_over(more_rect);
+                    if more_hovered {
+                        renderer.fill_quad(
+                            Quad {
+                                bounds: more_rect,
+                                border: Border {
+                                    radius: 7.0.into(),
+                                    ..Default::default()
+                                },
+                                shadow: Shadow::default(),
+                            },
+                            Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14)),
+                        );
+                    }
+                    renderer.fill_text(
+                        Text {
+                            content: "⋯".into(),
+                            bounds: Size::new(more_rect.width, more_rect.height),
+                            size: iced::Pixels(18.0),
+                            line_height: LineHeight::default(),
+                            font: font_bold,
+                            horizontal_alignment: Horizontal::Center,
+                            vertical_alignment: Vertical::Center,
+                            shaping: Shaping::Advanced,
+                            wrapping: Wrapping::None,
+                        },
+                        Point::new(more_rect.center_x(), more_rect.center_y() - 1.0),
+                        if more_hovered {
+                            self.text_primary
+                        } else {
+                            self.text_muted
+                        },
+                        clip_root,
+                    );
+                }
             }
 
             // Minimal right-side scrollbar
@@ -855,7 +927,7 @@ mod tests {
     #[test]
     fn metrics_fill_width_with_fixed_card_height_and_accurate_visibility() {
         let m = LibraryGridMetrics::compute(1600.0, 800.0, 104);
-        assert!(m.cols >= 6);
+        assert!(m.cols >= 5);
         assert_eq!(m.card_h, m.cover_h + CARD_FOOTER_H);
         assert!(m.max_scroll() > 0.0);
 

@@ -1,4 +1,6 @@
-use aether_core::{AppMode, DecodedFrame, ServerAutoStart, UiFontStyle, UiThemePreset, ZoomMode};
+use aether_core::{
+    AppMode, DecodedFrame, HomeBgFitMode, ServerAutoStart, UiFontStyle, UiThemePreset, ZoomMode,
+};
 use aether_editing::{AspectRatioPreset, EditOperation, ExportFormatChoice, ResampleFilter};
 use aether_ocr::OcrDocumentResult;
 use aether_pdf::PdfSearchHit;
@@ -63,10 +65,23 @@ pub struct LibraryEntry {
     pub is_favorite: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LibrarySection {
+    #[default]
+    Manga,
+    Novels,
+}
+
 #[derive(Debug, Clone)]
 pub enum ContextMenuTarget {
     Series(PathBuf),
     Chapter(usize),
+    HomeChapter {
+        folder_path: PathBuf,
+        chapter_path: PathBuf,
+        title: String,
+        completed: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +93,7 @@ pub struct ContextMenuState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavLocation {
     Home {
+        section: LibrarySection,
         tab: HomeTab,
         selected_root: Option<PathBuf>,
     },
@@ -192,6 +208,7 @@ pub enum Message {
     // Folder Library & Chapter Navigation (CBZ / PDF / Image Folders)
     GoHome,
     RefreshHomeLibrary,
+    SetLibrarySection(LibrarySection),
     SetHomeTab(HomeTab),
     SelectMangaRoot(Option<PathBuf>),
     SetHomeCatalogFilter(HomeCatalogFilter),
@@ -204,6 +221,11 @@ pub enum Message {
     AddMangaRootFolder,
     MangaRootFolderSelected(Option<PathBuf>),
     RemoveMangaRootFolder(PathBuf),
+    AddNovelRootFolder,
+    NovelRootFolderSelected(Option<PathBuf>),
+    RemoveNovelRootFolder(PathBuf),
+    ToggleDocDarkMode,
+    SetNovelAutoDarkMode(bool),
     OpenChapterDirect {
         folder_path: PathBuf,
         chapter_path: PathBuf,
@@ -262,9 +284,20 @@ pub enum Message {
     OpenSeriesContextMenu {
         folder_path: PathBuf,
     },
+    OpenHomeChapterContextMenu {
+        folder_path: PathBuf,
+        chapter_path: PathBuf,
+        title: String,
+        completed: bool,
+    },
     CloseContextMenu,
     ContextMarkChapterRead {
         entry_index: usize,
+        completed: bool,
+    },
+    ContextMarkPathRead {
+        folder_path: PathBuf,
+        chapter_path: PathBuf,
         completed: bool,
     },
     ContextMarkSelectedRead(bool),
@@ -320,6 +353,23 @@ pub enum Message {
     SetAccentG(u8),
     SetAccentB(u8),
     ResetAppearance,
+    ChooseHomeBgImage,
+    HomeBgImageSelected(Option<PathBuf>),
+    ClearHomeBgImage,
+    SetHomeBgBlur(f32),
+    SetHomeBgDim(f32),
+    SetHomeBgFit(HomeBgFitMode),
+    SetHomeBgCropX(f32),
+    SetHomeBgCropY(f32),
+    SetHomeBgCropW(f32),
+    SetHomeBgCropH(f32),
+    ResetHomeBgCrop,
+    HomeBgReady {
+        generation: u64,
+        width: u32,
+        height: u32,
+        rgba: Bytes,
+    },
 
     // Minimalist LAN Manga Server
     ToggleMangaServer,

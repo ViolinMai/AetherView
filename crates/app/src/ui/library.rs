@@ -125,9 +125,9 @@ impl AetherApp {
 
         let mut heading_row = row![
             back_btn,
-            self.txt_bold(folder_name).size(32).color(p.text_primary),
+            self.txt_bold(folder_name).size(36).color(p.text_primary),
         ]
-        .spacing(10)
+        .spacing(12)
         .align_y(Alignment::Center);
 
         if let Some(pb) = pin_btn {
@@ -137,45 +137,48 @@ impl AetherApp {
 
         let resume_btn = button(
             row![
-                icon(resume_icon, 13.0),
-                self.txt_med(resume_label).size(13).color(p.accent),
+                icon(resume_icon, 14.0),
+                self.txt_med(resume_label).size(14).color(p.accent),
             ]
-            .spacing(7)
+            .spacing(8)
             .align_y(Alignment::Center),
         )
-        .padding([7, 13])
+        .padding([8, 15])
         .style(pill_button_style(p))
         .on_press(Message::ResumeReading);
 
         let search_box = text_input("Filter...", &self.library_filter)
             .on_input(Message::LibraryFilterChanged)
-            .padding([7, 12])
-            .size(13)
+            .padding([8, 13])
+            .size(14)
             .style(move |_, _| text_input::Style {
                 background: Background::Color(p.bg_card),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
-                    radius: 9.0.into(),
+                    radius: 10.0.into(),
                 },
                 icon: p.text_muted,
                 placeholder: p.text_muted,
                 value: p.text_primary,
                 selection: p.bg_selected,
             })
-            .width(Length::Fixed(164.0));
+            .width(Length::Fixed(180.0));
 
         let select_btn = if self.library_select_mode {
-            button(self.txt_semi("Done").size(13).color(p.accent))
-                .padding([7, 14])
+            button(self.txt_semi("Done").size(14).color(p.accent))
+                .padding([8, 15])
                 .style(pill_toggle_style(p, true))
                 .on_press(Message::ToggleLibrarySelectMode)
         } else {
-            button(self.txt_med("Select").size(13).color(p.text_primary))
-                .padding([7, 14])
+            button(self.txt_med("Select").size(14).color(p.text_primary))
+                .padding([8, 15])
                 .style(pill_button_style(p))
                 .on_press(Message::ToggleLibrarySelectMode)
         };
+
+        let is_compact = self.window_width < 1020.0;
+        let pad_x = if self.window_width < 820.0 { 18 } else { 34 };
 
         let mut sub_row = row![].spacing(8).align_y(Alignment::Center);
         if self.library_select_mode || !self.library_selected.is_empty() {
@@ -304,24 +307,36 @@ impl AetherApp {
                 .color(p.text_muted),
             );
 
-        let hero_header = container(
+        let header_top: iced::Element<'_, Message> = if is_compact {
             column![
-                row![
-                    heading_row,
-                    horizontal_space(),
-                    resume_btn,
-                    select_btn,
-                    search_box,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-                sub_row,
+                heading_row,
+                row![resume_btn, select_btn, search_box]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+            ]
+            .spacing(10)
+            .width(Length::Fill)
+            .into()
+        } else {
+            row![
+                heading_row,
+                horizontal_space(),
+                resume_btn,
+                select_btn,
+                search_box,
             ]
             .spacing(12)
-            .width(Length::Fill),
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+        };
+
+        let hero_header = container(
+            column![header_top, sub_row]
+                .spacing(12)
+                .width(Length::Fill),
         )
-        .padding([20, 32])
+        .padding([20, pad_x])
         .width(Length::Fill)
         .style(canvas_backdrop_style(p));
 

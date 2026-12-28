@@ -25,8 +25,8 @@ use iced::{Subscription, Task, Theme};
 use lru::LruCache;
 use messages::{
     ActiveContentType, ContextMenuState, DocumentLayoutMode, EditorTab, HomeCatalogFilter,
-    HomeTab, LastReadingSession, LibraryEntry, LibraryFilterMode, MangaWorkSummary, Message,
-    NavLocation, NewChapterBatch, NextUpItem, SidebarTab,
+    HomeTab, LastReadingSession, LibraryEntry, LibraryFilterMode, LibrarySection,
+    MangaWorkSummary, Message, NavLocation, NewChapterBatch, NextUpItem, SidebarTab,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -86,6 +86,7 @@ pub struct AetherApp {
     pub find_favorites: HashSet<String>,
     pub find_hidden: HashSet<String>,
     pub home_tab: HomeTab,
+    pub library_section: LibrarySection,
     pub home_selected_root: Option<PathBuf>,
     pub home_catalog_filter: HomeCatalogFilter,
     pub home_sidebar_collapsed: bool,
@@ -102,6 +103,9 @@ pub struct AetherApp {
     pub home_inflight_chapter_covers: HashSet<PathBuf>,
     pub history_covers: HashMap<String, (u32, u32, ImageHandle)>,
     pub history_inflight_covers: HashSet<String>,
+    pub doc_dark_mode: bool,
+    pub home_bg_handle: Option<(u32, u32, ImageHandle)>,
+    pub home_bg_gen: u64,
 
     // Minimalist LAN Manga Server state
     pub manga_server_running: bool,
@@ -253,7 +257,11 @@ impl AetherApp {
         let mut tracker = LibraryTracker::load();
         let find_cfg = aether_core::load_find_manga_config();
         let mut merged_roots = find_cfg.manga_roots.clone();
-        for r in &config.manga_root_folders {
+        for r in config
+            .manga_root_folders
+            .iter()
+            .chain(config.novel_root_folders.iter())
+        {
             let canon = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
             if canon.is_dir() && !merged_roots.contains(&canon) {
                 merged_roots.push(canon);
@@ -314,6 +322,7 @@ impl AetherApp {
             find_favorites,
             find_hidden,
             home_tab: HomeTab::ReadingNow,
+            library_section: LibrarySection::Manga,
             home_selected_root: None,
             home_catalog_filter: HomeCatalogFilter::All,
             home_sidebar_collapsed: false,
@@ -330,6 +339,9 @@ impl AetherApp {
             home_inflight_chapter_covers: HashSet::new(),
             history_covers: HashMap::new(),
             history_inflight_covers: HashSet::new(),
+            doc_dark_mode: false,
+            home_bg_handle: None,
+            home_bg_gen: 0,
             manga_server_running: false,
             manga_server_url: crate::server::lan_url(config.manga_server_port),
             manga_server_error: None,
@@ -438,7 +450,25 @@ impl AetherApp {
             .collect();
 
         let mut boot_tasks = Vec::new();
-        if app.config.manga_server_enabled
+        if app.config.home_bg_image_path.is_some() {
+            boot_tasks.push(app.schedule_home_bg_rebuild());
+        }
+        if app.config.manga_server_autostart == aether_core::ServerAutoStart::WithSystem {
+            let port = app.config.manga_server_port.max(1024);
+            let url = crate::server::lan_url(port);
+            boot_tasks.push(Task::perform(
+                async move {
+                    tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .is_ok()
+                },
+                move |alive| Message::MangaServerStatusChanged {
+                    running: alive,
+                    url: url.clone(),
+                    error: None,
+                },
+            ));
+        } else if app.config.manga_server_enabled
             || app.config.manga_server_autostart == aether_core::ServerAutoStart::WithApp
         {
             boot_tasks.push(app.start_manga_server());
@@ -701,6 +731,16 @@ impl AetherApp {
                     )
                 {
                     return Some(Message::LibrarySelectAll);
+                }
+                if !modifiers.command()
+                    && !modifiers.alt()
+                    && modifiers.shift()
+                    && matches!(
+                        key.as_ref(),
+                        iced::keyboard::Key::Character("d") | iced::keyboard::Key::Character("D")
+                    )
+                {
+                    return Some(Message::ToggleDocDarkMode);
                 }
                 if !modifiers.command() && !modifiers.alt() {
                     match key.as_ref() {

@@ -1,6 +1,6 @@
 use super::messages::{
     ActiveContentType, LastReadingSession, LibraryEntry, LibraryFilterMode, LibraryItemKind,
-    MangaWorkSummary, Message, NewChapterBatch, NextUpItem,
+    LibrarySection, MangaWorkSummary, Message, NewChapterBatch, NextUpItem,
 };
 use super::AetherApp;
 use crate::theme::HEADER_HEIGHT;
@@ -340,8 +340,41 @@ impl AetherApp {
         out
     }
 
+    pub fn all_novel_roots(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for r in &self.config.novel_root_folders {
+            let canon = fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+            if canon.is_dir() && !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+        out
+    }
+
+    pub fn active_section_roots(&self) -> Vec<PathBuf> {
+        match self.library_section {
+            LibrarySection::Manga => self.all_manga_roots(),
+            LibrarySection::Novels => self.all_novel_roots(),
+        }
+    }
+
+    pub fn all_tracked_roots(&self) -> Vec<PathBuf> {
+        let mut out = self.all_manga_roots();
+        for r in self.all_novel_roots() {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    pub fn is_path_under_novel_roots(&self, dir: &Path) -> bool {
+        let roots = self.all_novel_roots();
+        is_under_manga_root(dir, &roots)
+    }
+
     pub fn is_path_under_manga_roots(&self, dir: &Path) -> bool {
-        let roots = self.all_manga_roots();
+        let roots = self.all_tracked_roots();
         is_under_manga_root(dir, &roots)
     }
 
@@ -352,7 +385,7 @@ impl AetherApp {
         let (favs, hid) = aether_core::load_find_favorites_and_hidden();
         self.find_favorites = favs;
         self.find_hidden = hid;
-        let roots = self.all_manga_roots();
+        let roots = self.all_tracked_roots();
         if merge_find_progress_into_tracker(&mut self.tracker, &roots) {
             let _ = self.tracker.save();
         }
@@ -362,7 +395,7 @@ impl AetherApp {
     pub fn refresh_home_catalog(&mut self) {
         let mut seen = HashSet::new();
         let mut catalog = Vec::new();
-        let roots = self.all_manga_roots();
+        let roots = self.active_section_roots();
 
         // 1. Discover all series folders under Find + AetherView manga roots
         for root in &roots {
@@ -557,6 +590,16 @@ impl AetherApp {
         self.home_catalog = catalog;
         self.home_next_up = next_up;
         self.home_new_chapters = new_batches;
+
+        // Prune stale series covers so switching sections / hiding series frees RAM immediately.
+        let valid_keys: HashSet<&str> = self
+            .home_catalog
+            .iter()
+            .map(|w| w.folder_key.as_str())
+            .collect();
+        self.home_series_covers
+            .retain(|k, _| valid_keys.contains(k.as_str()));
+        self.home_series_covers.shrink_to_fit();
     }
 
     pub fn is_current_folder_tracked(&self) -> bool {
@@ -837,8 +880,14 @@ impl AetherApp {
         self.base_surface = None;
         self.ocr_result = None;
         self.selected_ocr_words.clear();
+        self.image_thumbs.clear();
+        self.image_thumbs.shrink_to_fit();
+        self.inflight_image_thumbs.clear();
         self.library_covers.clear();
         self.library_inflight_covers.clear();
+        self.image_engine.cache.clear_full_memory();
+        self.gpu_manager.clear_document_textures();
+        self.doc_dark_mode = false;
         self.library_root = None;
         self.library_items.clear();
         self.cached_filtered_library_indices.clear();
@@ -864,7 +913,7 @@ impl AetherApp {
     /// Pick Up / Next Up / Last 3 Finished chapters, and persistent JPEG thumbnails for History.
     pub fn schedule_home_tracked_covers(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
-        let roots = self.all_manga_roots();
+        let roots = self.active_section_roots();
 
         // 1. Series posters (custom poster -> local poster -> Chapter 1 page 1)
         for work in &self.home_catalog {
@@ -1097,7 +1146,7 @@ impl AetherApp {
         let find_cfg = load_find_manga_config();
         self.find_manga_roots = find_cfg.manga_roots;
         self.find_custom_posters = find_cfg.custom_posters;
-        let roots = self.all_manga_roots();
+        let roots = self.all_tracked_roots();
         if merge_find_progress_into_tracker(&mut self.tracker, &roots) {
             let _ = self.tracker.save();
         }
@@ -1286,6 +1335,15 @@ impl AetherApp {
         let Some(entry) = self.library_items.get(idx).cloned() else {
             return Task::none();
         };
+        if self.library_covers.len() > 48 {
+            self.library_covers.clear();
+        }
+        self.doc_dark_mode = self.config.novel_auto_dark_mode
+            && self
+                .library_root
+                .as_deref()
+                .map(|r| self.is_path_under_novel_roots(r))
+                .unwrap_or(false);
         self.current_library_index = Some(idx);
         self.top_bar_target = 0.0;
         self.top_bar_anim = 0.0;
@@ -1329,10 +1387,18 @@ impl AetherApp {
             self.reset_document_view_state();
             self.pdf_doc = None;
             self.cbz_doc = None;
+            self.active_frame = None;
+            self.base_frame = None;
             self.active_surface = None;
             self.base_surface = None;
             self.ocr_result = None;
             self.selected_ocr_words.clear();
+            self.image_thumbs.clear();
+            self.image_thumbs.shrink_to_fit();
+            self.inflight_image_thumbs.clear();
+            self.image_engine.cache.clear_full_memory();
+            self.gpu_manager.clear_document_textures();
+            self.doc_dark_mode = false;
             self.library_wheel_target_y = None;
             self.page_jump_editing = false;
             self.content_type = ActiveContentType::Library;
