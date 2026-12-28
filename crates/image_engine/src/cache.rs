@@ -134,6 +134,28 @@ impl ImageCacheSystem {
         }
     }
 
+    pub fn remove_disk_thumbnail(&self, key: &str) {
+        let prefix = format!("{}_", key);
+        let mut mem = self.memory_thumbs.lock();
+        let keys_to_drop: Vec<String> = mem
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys_to_drop {
+            mem.pop(&k);
+        }
+        drop(mem);
+        if let Ok(rd) = std::fs::read_dir(&self.disk_cache_dir) {
+            for e in rd.filter_map(Result::ok) {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with(&prefix) && name.ends_with(".qoi") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+
     pub fn ram_usage_mb(&self) -> f64 {
         (*self.current_ram_bytes.lock()) as f64 / (1024.0 * 1024.0)
     }

@@ -8,8 +8,7 @@ use aether_archive::CbzDocument;
 use aether_core::tracking::{current_unix_secs, format_relative_timestamp};
 use aether_core::{
     extract_chapter_badge, load_find_favorites_and_hidden, load_find_manga_config,
-    merge_find_progress_into_tracker, natural_cmp, set_find_hidden,
-    sync_chapter_progress_to_find, toggle_find_favorite, AppConfig, LibraryTracker,
+    natural_cmp, set_find_hidden, sync_chapter_progress_to_find, toggle_find_favorite, AppConfig, LibraryTracker,
 };
 use aether_image::{ImageCacheSystem, ImageEngine};
 use aether_pdf::PdfDocumentHandle;
@@ -37,7 +36,9 @@ struct LibrarySnapshot {
     taken_at: Instant,
     cfg: AppConfig,
     roots: Vec<PathBuf>,
+    works: Vec<PathBuf>,
     novel_roots: Vec<PathBuf>,
+    novel_works: Vec<PathBuf>,
     favorites: HashSet<String>,
     hidden: HashSet<String>,
     tracker: LibraryTracker,
@@ -100,7 +101,11 @@ impl ServerState {
             }
         }
         let mut novel_roots = Vec::new();
-        for r in &cfg.novel_root_folders {
+        for r in find_cfg
+            .novel_roots
+            .iter()
+            .chain(cfg.novel_root_folders.iter())
+        {
             let canon = fs::canonicalize(r).unwrap_or_else(|_| r.clone());
             if canon.is_dir() {
                 if !novel_roots.contains(&canon) {
@@ -111,20 +116,45 @@ impl ServerState {
                 }
             }
         }
+        let mut works = Vec::new();
+        let mut novel_works = Vec::new();
+        for w in &cfg.manga_work_folders {
+            let canon = fs::canonicalize(w).unwrap_or_else(|_| w.clone());
+            if canon.is_dir() && !works.contains(&canon) {
+                works.push(canon);
+            }
+        }
+        for w in &cfg.novel_work_folders {
+            let canon = fs::canonicalize(w).unwrap_or_else(|_| w.clone());
+            if canon.is_dir() {
+                if !novel_works.contains(&canon) {
+                    novel_works.push(canon.clone());
+                }
+                if !works.contains(&canon) {
+                    works.push(canon);
+                }
+            }
+        }
         let mut tracker = LibraryTracker::load();
-        let mut dirty = merge_find_progress_into_tracker(&mut tracker, &roots);
-        if tracker.backfill_history_from_roots(&roots) {
+        let mut dirty = aether_core::merge_find_progress_into_tracker_with_works(
+            &mut tracker,
+            &roots,
+            &works,
+        );
+        if tracker.backfill_history_from_scope(&roots, &works) {
             dirty = true;
         }
         if dirty {
             let _ = tracker.save();
         }
-        let series = discover_series(&roots, &find_cfg.custom_posters, &hidden);
+        let series = discover_series(&roots, &works, &find_cfg.custom_posters, &hidden);
         let snap = LibrarySnapshot {
             taken_at: Instant::now(),
             cfg,
             roots,
+            works,
             novel_roots,
+            novel_works,
             favorites,
             hidden,
             tracker,
@@ -404,6 +434,7 @@ fn file_newest_ts(path: &Path) -> u64 {
 
 fn discover_series(
     roots: &[PathBuf],
+    works: &[PathBuf],
     custom_posters: &HashMap<String, PathBuf>,
     hidden: &HashSet<String>,
 ) -> Vec<(String, PathBuf, Option<PathBuf>)> {
@@ -422,22 +453,7 @@ fn discover_series(
             if name.starts_with('.') {
                 continue;
             }
-            let has_manga = fs::read_dir(&p)
-                .ok()
-                .map(|r| {
-                    r.filter_map(Result::ok).any(|e| {
-                        let ep = e.path();
-                        ep.is_file()
-                            && matches!(
-                                ep.extension()
-                                    .and_then(|x| x.to_str())
-                                    .map(|s| s.to_ascii_lowercase())
-                                    .as_deref(),
-                                Some("cbz") | Some("pdf")
-                            )
-                    })
-                })
-                .unwrap_or(false);
+            let has_manga = crate::app::library::folder_has_readable_content(&p, 5);
             if !has_manga {
                 continue;
             }
@@ -452,6 +468,18 @@ fn discover_series(
             let poster = custom_posters.get(&key).cloned();
             out.push((sid, p, poster));
         }
+    }
+    for w in works {
+        if !w.is_dir() {
+            continue;
+        }
+        let key = LibraryTracker::canonical_folder_key(w);
+        if hidden.contains(&key) || !seen.insert(key.clone()) {
+            continue;
+        }
+        let sid = series_id_for(w);
+        let poster = custom_posters.get(&key).cloned();
+        out.push((sid, w.clone(), poster));
     }
     out.sort_by(|a, b| {
         natural_cmp(
@@ -937,7 +965,9 @@ fn build_home_json(state: &ServerState) -> Value {
         id_by_key.insert(LibraryTracker::canonical_folder_key(dir), sid.clone());
     }
 
-    let resume = snap.tracker.in_progress_resume_items_in_roots(&snap.roots);
+    let resume = snap
+        .tracker
+        .in_progress_resume_items_in_scope(&snap.roots, &snap.works);
     let in_prog_keys: HashSet<String> = resume
         .iter()
         .map(|r| LibraryTracker::canonical_folder_key(Path::new(&r.folder_path)))
@@ -1067,11 +1097,12 @@ fn build_home_json(state: &ServerState) -> Value {
             }
         }
 
-        let section = if aether_core::is_under_manga_root(dir, &snap.novel_roots) {
-            "novels"
-        } else {
-            "manga"
-        };
+        let section =
+            if aether_core::is_under_root_or_work(dir, &snap.novel_roots, &snap.novel_works) {
+                "novels"
+            } else {
+                "manga"
+            };
         series_json.push(json!({
             "id": sid,
             "name": name,

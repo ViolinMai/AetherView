@@ -314,6 +314,17 @@ impl AetherApp {
             }
         }
 
+        if self.view_slide_progress < 1.0 {
+            self.view_slide_progress = (self.view_slide_progress + (dt as f32 / 0.21)).min(1.0);
+            let rem = (1.0 - self.view_slide_progress).powi(3);
+            self.view_slide_x = self.view_slide_start.0 * rem;
+            self.view_slide_y = self.view_slide_start.1 * rem;
+            if self.view_slide_progress >= 1.0 {
+                self.view_slide_x = 0.0;
+                self.view_slide_y = 0.0;
+            }
+        }
+
         let (vp_w, vp_h) = self.effective_viewport_size();
         let mut need_schedule = false;
         let prev_doc_page = self.current_doc_page_index();
@@ -399,6 +410,7 @@ impl AetherApp {
         // Clear last_ui_tick once everything settles so the next interaction starts with a crisp dt.
         let still_animating = (self.top_bar_anim - self.top_bar_target).abs() > 0.002
             || (self.bottom_hud_anim - self.bottom_hud_target).abs() > 0.002
+            || self.view_slide_progress < 1.0
             || self.library_wheel_target_y.is_some()
             || self.key_scroll_down_held
             || self.key_scroll_up_held

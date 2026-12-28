@@ -44,6 +44,7 @@ impl AetherApp {
             // Unified Folder Library, Home Hub & Chapter Navigation
             Message::GoHome => {
                 self.push_nav_history();
+                self.trigger_slide_transition(-180.0, 0.0);
                 self.go_home()
             }
             Message::RefreshHomeLibrary => {
@@ -57,7 +58,15 @@ impl AetherApp {
             Message::SetLibrarySection(section) => {
                 self.context_menu = None;
                 if self.library_section != section {
+                    let dir = if Self::library_section_order(section)
+                        > Self::library_section_order(self.library_section)
+                    {
+                        150.0
+                    } else {
+                        -150.0
+                    };
                     self.push_nav_history();
+                    self.trigger_slide_transition(dir, 0.0);
                     self.library_section = section;
                     self.home_selected_root = None;
                     self.home_tab = super::messages::HomeTab::ReadingNow;
@@ -76,14 +85,26 @@ impl AetherApp {
             }
             Message::SetHomeTab(tab) => {
                 self.context_menu = None;
+                let was_library = self.content_type == ActiveContentType::Library;
+                let prev_tab = self.home_tab;
                 if self.content_type != ActiveContentType::None || self.home_tab != tab {
                     self.push_nav_history();
+                    if was_library {
+                        self.trigger_slide_transition(-180.0, 0.0);
+                    } else if prev_tab != tab {
+                        let dy = if Self::home_tab_order(tab) > Self::home_tab_order(prev_tab) {
+                            110.0
+                        } else {
+                            -110.0
+                        };
+                        self.trigger_slide_transition(0.0, dy);
+                    }
                 }
                 self.home_tab = tab;
                 if tab == super::messages::HomeTab::AllManga {
                     self.home_selected_root = None;
                 }
-                if self.content_type == ActiveContentType::Library {
+                if was_library {
                     return self.go_home();
                 }
                 if matches!(
@@ -96,15 +117,44 @@ impl AetherApp {
             }
             Message::SelectMangaRoot(root_opt) => {
                 self.context_menu = None;
+                let was_library = self.content_type == ActiveContentType::Library;
+                let prev_tab = self.home_tab;
+                let prev_root = self.home_selected_root.clone();
                 if self.content_type != ActiveContentType::None
-                    || self.home_tab != super::messages::HomeTab::AllManga
-                    || self.home_selected_root != root_opt
+                    || prev_tab != super::messages::HomeTab::AllManga
+                    || prev_root != root_opt
                 {
                     self.push_nav_history();
+                    if was_library {
+                        self.trigger_slide_transition(-180.0, 0.0);
+                    } else if prev_tab != super::messages::HomeTab::AllManga {
+                        let dy = if Self::home_tab_order(super::messages::HomeTab::AllManga)
+                            > Self::home_tab_order(prev_tab)
+                        {
+                            110.0
+                        } else {
+                            -110.0
+                        };
+                        self.trigger_slide_transition(0.0, dy);
+                    } else {
+                        let roots = self.active_section_roots();
+                        let slot = |r: &Option<PathBuf>| -> usize {
+                            r.as_ref()
+                                .and_then(|p| roots.iter().position(|x| x == p))
+                                .map(|i| i + 1)
+                                .unwrap_or(0)
+                        };
+                        let dy = if slot(&root_opt) >= slot(&prev_root) {
+                            110.0
+                        } else {
+                            -110.0
+                        };
+                        self.trigger_slide_transition(0.0, dy);
+                    }
                 }
                 self.home_selected_root = root_opt;
                 self.home_tab = super::messages::HomeTab::AllManga;
-                if self.content_type == ActiveContentType::Library {
+                if was_library {
                     return self.go_home();
                 }
                 Task::none()
@@ -153,7 +203,7 @@ impl AetherApp {
                     let _ = self.config.save();
                 }
                 if canon.is_dir() {
-                    aether_core::add_manga_root_to_find_config(&canon);
+                    aether_core::add_library_root_to_find_config(&canon, "manga");
                 }
                 self.reload_find_sync_and_catalog();
                 self.schedule_home_tracked_covers()
@@ -161,11 +211,38 @@ impl AetherApp {
             Message::MangaRootFolderSelected(None) => Task::none(),
             Message::RemoveMangaRootFolder(dir) => {
                 let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-                self.config
-                    .manga_root_folders
-                    .retain(|p| p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon);
+                self.config.manga_root_folders.retain(|p| {
+                    p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon
+                });
                 let _ = self.config.save();
-                aether_core::remove_manga_root_from_find_config(&canon);
+                aether_core::remove_library_root_from_find_config(&canon, "manga");
+                self.reload_find_sync_and_catalog();
+                Task::none()
+            }
+            Message::AddMangaWork => {
+                Task::perform(open_directory_dialog(), Message::MangaWorkSelected)
+            }
+            Message::MangaWorkSelected(Some(dir)) => {
+                let canon = fs::canonicalize(&dir).unwrap_or(dir);
+                if canon.is_dir() && !self.config.manga_work_folders.contains(&canon) {
+                    self.config.manga_work_folders.push(canon.clone());
+                    let _ = self.config.save();
+                }
+                if canon.is_dir() && !self.anonymous_mode {
+                    self.tracker.ensure_tracked_folder(&canon);
+                    let _ = self.tracker.save();
+                }
+                self.library_section = super::messages::LibrarySection::Manga;
+                self.reload_find_sync_and_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::MangaWorkSelected(None) => Task::none(),
+            Message::RemoveMangaWork(dir) => {
+                let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                self.config.manga_work_folders.retain(|p| {
+                    p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon
+                });
+                let _ = self.config.save();
                 self.refresh_home_catalog();
                 Task::none()
             }
@@ -175,23 +252,211 @@ impl AetherApp {
             Message::NovelRootFolderSelected(Some(dir)) => {
                 let canon = fs::canonicalize(&dir).unwrap_or(dir);
                 if canon.is_dir() && !self.config.novel_root_folders.contains(&canon) {
-                    self.config.novel_root_folders.push(canon);
+                    self.config.novel_root_folders.push(canon.clone());
                     let _ = self.config.save();
                 }
+                if canon.is_dir() {
+                    aether_core::add_library_root_to_find_config(&canon, "novels");
+                }
                 self.library_section = super::messages::LibrarySection::Novels;
-                self.refresh_home_catalog();
+                self.reload_find_sync_and_catalog();
                 self.schedule_home_tracked_covers()
             }
             Message::NovelRootFolderSelected(None) => Task::none(),
             Message::RemoveNovelRootFolder(dir) => {
                 let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-                self.config
-                    .novel_root_folders
-                    .retain(|p| p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon);
+                self.config.novel_root_folders.retain(|p| {
+                    p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon
+                });
+                let _ = self.config.save();
+                aether_core::remove_library_root_from_find_config(&canon, "novels");
+                self.reload_find_sync_and_catalog();
+                Task::none()
+            }
+            Message::AddNovelWork => {
+                Task::perform(open_directory_dialog(), Message::NovelWorkSelected)
+            }
+            Message::NovelWorkSelected(Some(dir)) => {
+                let canon = fs::canonicalize(&dir).unwrap_or(dir);
+                if canon.is_dir() && !self.config.novel_work_folders.contains(&canon) {
+                    self.config.novel_work_folders.push(canon.clone());
+                    let _ = self.config.save();
+                }
+                if canon.is_dir() && !self.anonymous_mode {
+                    self.tracker.ensure_tracked_folder(&canon);
+                    let _ = self.tracker.save();
+                }
+                self.library_section = super::messages::LibrarySection::Novels;
+                self.reload_find_sync_and_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::NovelWorkSelected(None) => Task::none(),
+            Message::RemoveNovelWork(dir) => {
+                let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                self.config.novel_work_folders.retain(|p| {
+                    p != &dir && fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon
+                });
                 let _ = self.config.save();
                 self.refresh_home_catalog();
                 Task::none()
             }
+            Message::StartNovelDarkModeConvert(path) => {
+                self.context_menu = None;
+                if self.dark_mode_job.is_some() {
+                    self.status_message = "Another Dark Mode conversion is already running.".into();
+                    return Task::none();
+                }
+                let title = path
+                    .file_stem()
+                    .or_else(|| path.file_name())
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Novel".into());
+                let done_pages = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let total_pages = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                self.dark_mode_job = Some(super::dark_mode_jobs::DarkModeJobProgress {
+                    file_path: path.clone(),
+                    title,
+                    done_pages: done_pages.clone(),
+                    total_pages: total_pages.clone(),
+                    cancel: cancel.clone(),
+                });
+                let job_path = path.clone();
+                Task::perform(
+                    async move {
+                        let p2 = job_path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            super::dark_mode_jobs::convert_file_to_dark_mode(
+                                &p2,
+                                done_pages,
+                                total_pages,
+                                cancel,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    move |result| Message::NovelDarkModeFinished {
+                        path: path.clone(),
+                        result,
+                    },
+                )
+            }
+            Message::CancelNovelDarkModeConvert => {
+                if let Some(job) = &self.dark_mode_job {
+                    job.cancel.store(true, Ordering::Relaxed);
+                }
+                self.status_message = "Cancelling Dark Mode conversion...".into();
+                Task::none()
+            }
+            Message::NovelDarkModeFinished { path, result } => {
+                self.dark_mode_job = None;
+                match result {
+                    Ok(()) => {
+                        let key = aether_image::ImageCacheSystem::compute_file_key(&path);
+                        let _ = self.image_engine.cache.remove_disk_thumbnail(&key);
+                        self.library_covers.pop(&path);
+                        self.home_chapter_covers.remove(&path);
+                        self.home_series_covers.clear();
+                        self.last_scheduled_lib_range = None;
+                        self.status_message =
+                            "Dark Mode created (3-day light-mode backup saved).".into();
+                        let is_open_here = self
+                            .pdf_doc
+                            .as_ref()
+                            .map(|d| d.path == path)
+                            .unwrap_or(false)
+                            || self
+                                .cbz_doc
+                                .as_ref()
+                                .map(|d| d.archive_path == path)
+                                .unwrap_or(false);
+                        if is_open_here {
+                            return self.load_path_command(path);
+                        }
+                        if self.content_type == ActiveContentType::Library {
+                            return self.schedule_library_covers_for_visible();
+                        }
+                        return self.schedule_home_tracked_covers();
+                    }
+                    Err(e) => {
+                        self.error_banner = Some(format!("Dark Mode: {}", e));
+                    }
+                }
+                Task::none()
+            }
+            Message::RestoreNovelLightMode(path) => {
+                self.context_menu = None;
+                match super::dark_mode_jobs::restore_light_mode_backup(&path) {
+                    Ok(()) => {
+                        let key = aether_image::ImageCacheSystem::compute_file_key(&path);
+                        let _ = self.image_engine.cache.remove_disk_thumbnail(&key);
+                        self.library_covers.pop(&path);
+                        self.home_chapter_covers.remove(&path);
+                        self.home_series_covers.clear();
+                        self.last_scheduled_lib_range = None;
+                        self.status_message = "Restored original Light Mode file.".into();
+                        let is_open_here = self
+                            .pdf_doc
+                            .as_ref()
+                            .map(|d| d.path == path)
+                            .unwrap_or(false)
+                            || self
+                                .cbz_doc
+                                .as_ref()
+                                .map(|d| d.archive_path == path)
+                                .unwrap_or(false);
+                        if is_open_here {
+                            return self.load_path_command(path);
+                        }
+                        if self.content_type == ActiveContentType::Library {
+                            return self.schedule_library_covers_for_visible();
+                        }
+                        return self.schedule_home_tracked_covers();
+                    }
+                    Err(e) => {
+                        self.error_banner = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::StartMigrateRoot(old_root) => Task::perform(
+                open_directory_dialog(),
+                move |new_root| Message::MigrateRootDestinationSelected {
+                    old_root: old_root.clone(),
+                    new_root,
+                },
+            ),
+            Message::MigrateRootDestinationSelected {
+                old_root,
+                new_root: Some(new_root),
+            } => {
+                match aether_core::migrate_root_progress(
+                    &old_root,
+                    &new_root,
+                    &mut self.config,
+                    &mut self.tracker,
+                ) {
+                    Ok(report) => {
+                        self.migration_status = Some(format!(
+                            "Migrated {} folder(s), {} chapter(s), {} history item(s), {} Find entry(s). Backups saved.",
+                            report.remapped_folders,
+                            report.remapped_chapters,
+                            report.remapped_history,
+                            report.remapped_find_entries
+                        ));
+                        self.home_series_covers.clear();
+                        self.home_chapter_covers.clear();
+                        self.reload_find_sync_and_catalog();
+                        return self.schedule_home_tracked_covers();
+                    }
+                    Err(e) => {
+                        self.migration_status = Some(format!("Migration failed: {}", e));
+                    }
+                }
+                Task::none()
+            }
+            Message::MigrateRootDestinationSelected { new_root: None, .. } => Task::none(),
             Message::ToggleDocDarkMode => {
                 self.doc_dark_mode = !self.doc_dark_mode;
                 self.status_message = if self.doc_dark_mode {
@@ -250,6 +515,7 @@ impl AetherApp {
                     return Task::none();
                 }
                 self.push_nav_history();
+                self.trigger_slide_transition(180.0, 0.0);
                 if folder_path.is_dir() {
                     let _ = self.open_library_folder(&folder_path);
                 }
@@ -279,6 +545,7 @@ impl AetherApp {
                     return Task::none();
                 }
                 self.push_nav_history();
+                self.trigger_slide_transition(180.0, 0.0);
                 let open_task = self.open_library_folder(&folder_path);
                 if resume_directly {
                     let resume_task = self.resume_reading();
@@ -369,7 +636,18 @@ impl AetherApp {
             }
             Message::ReturnToLibrary => {
                 self.push_nav_history();
+                self.trigger_slide_transition(-180.0, 0.0);
                 self.return_to_library()
+            }
+            Message::NavigateUpLibraryFolder => {
+                self.context_menu = None;
+                self.push_nav_history();
+                self.trigger_slide_transition(-180.0, 0.0);
+                if let Some(parent) = self.library_parent_inside_roots() {
+                    self.open_library_folder(&parent)
+                } else {
+                    self.go_home()
+                }
             }
             Message::ResumeReading => self.resume_reading(),
             Message::ToggleTrackCurrentFolder => {
@@ -430,6 +708,7 @@ impl AetherApp {
                 self.library_selected.clear();
                 self.library_selection_anchor = None;
                 self.push_nav_history();
+                self.trigger_slide_transition(180.0, 0.0);
                 self.open_library_index(idx)
             }
             Message::ToggleLibrarySelectMode => {
@@ -567,18 +846,31 @@ impl AetherApp {
                     let ck = aether_core::LibraryTracker::chapter_key(&chapter_path);
                     let ts = aether_core::tracking::current_unix_secs();
                     let (pg, tot) = if let Some(folder) = self.tracker.folders.get_mut(&fk) {
-                        let ch = folder.chapters.entry(ck).or_default();
+                        let ch = folder.chapters.entry(ck.clone()).or_default();
                         ch.completed = completed;
                         if completed && ch.total_pages > 0 {
                             ch.page = ch.total_pages.saturating_sub(1);
                         } else if !completed {
                             ch.page = 0;
+                            ch.total_pages = 0;
+                            if folder.last_chapter_key.as_deref() == Some(ck.as_str()) {
+                                folder.last_chapter_key = None;
+                                folder.last_chapter_title = None;
+                                folder.last_page = 0;
+                                folder.last_total_pages = 0;
+                            }
                         }
                         ch.updated_at = ts;
                         (ch.page, ch.total_pages)
                     } else {
                         (0, 0)
                     };
+                    if !completed {
+                        self.config
+                            .document_bookmarks
+                            .remove(&chapter_path.to_string_lossy().to_string());
+                        let _ = self.config.save();
+                    }
                     if completed {
                         self.tracker.upsert_history_entry(
                             &folder_path,
@@ -833,6 +1125,7 @@ impl AetherApp {
             Message::WindowUnfocused => {
                 self.key_scroll_down_held = false;
                 self.key_scroll_up_held = false;
+                self.doc_is_scrubbing = false;
                 if self.is_auto_hide_mode() {
                     self.top_bar_target = 0.0;
                 }
@@ -843,7 +1136,7 @@ impl AetherApp {
                 let moved = (x - self.last_cursor_pos.0).abs() > 1.2
                     || (y - self.last_cursor_pos.1).abs() > 1.2;
                 self.last_cursor_pos = (x, y);
-                self.update_top_bar_hover(y);
+                self.update_top_bar_hover(x, y);
                 if moved {
                     self.wake_bottom_hud_and_cursor();
                 }
@@ -1260,6 +1553,8 @@ impl AetherApp {
             Message::NavigateBack => {
                 if let Some(target) = self.nav_back_stack.pop() {
                     if let Some(cur) = self.current_nav_location() {
+                        let (sx, sy) = self.compute_slide_delta(&cur, &target, true);
+                        self.trigger_slide_transition(sx, sy);
                         if self.nav_forward_stack.last() != Some(&cur) {
                             self.nav_forward_stack.push(cur);
                             if self.nav_forward_stack.len() > 2 {
@@ -1271,15 +1566,21 @@ impl AetherApp {
                 }
                 // Sensible fallback when mouse Back is pressed without explicit history
                 if self.is_viewer_overlay_mode() {
+                    self.trigger_slide_transition(-180.0, 0.0);
                     if self.library_root.is_some() && !self.library_items.is_empty() {
                         return self.return_to_library();
                     }
                     return self.go_home();
                 } else if self.content_type == ActiveContentType::Library {
+                    self.trigger_slide_transition(-180.0, 0.0);
+                    if let Some(parent) = self.library_parent_inside_roots() {
+                        return self.open_library_folder(&parent);
+                    }
                     return self.go_home();
                 } else if self.content_type == ActiveContentType::None
                     && self.home_tab != super::messages::HomeTab::ReadingNow
                 {
+                    self.trigger_slide_transition(0.0, -110.0);
                     self.home_tab = super::messages::HomeTab::ReadingNow;
                     self.home_selected_root = None;
                     return Task::none();
@@ -1289,6 +1590,8 @@ impl AetherApp {
             Message::NavigateForward => {
                 if let Some(target) = self.nav_forward_stack.pop() {
                     if let Some(cur) = self.current_nav_location() {
+                        let (sx, sy) = self.compute_slide_delta(&cur, &target, false);
+                        self.trigger_slide_transition(sx, sy);
                         if self.nav_back_stack.last() != Some(&cur) {
                             self.nav_back_stack.push(cur);
                             if self.nav_back_stack.len() > 2 {
@@ -1611,6 +1914,7 @@ impl AetherApp {
             } => self.handle_doc_zoom_at(factor, cursor_x_rel, cursor_y_rel, vp_w, vp_h),
             Message::DocScrubStart => {
                 self.doc_is_scrubbing = true;
+                self.top_bar_target = 0.0;
                 self.doc_scroll_velocity = 0.0;
                 Task::none()
             }
@@ -2511,13 +2815,28 @@ impl AetherApp {
                 if !self.anonymous_mode {
                     let ch_key = aether_core::LibraryTracker::chapter_key(&entry.path);
                     if let Some(folder) = self.tracker.folders.get_mut(&root_key) {
-                        let ch = folder.chapters.entry(ch_key).or_default();
+                        let ch = folder.chapters.entry(ch_key.clone()).or_default();
                         ch.completed = completed;
                         ch.page = pg;
-                        if tot > 0 {
-                            ch.total_pages = tot;
+                        if completed {
+                            if tot > 0 {
+                                ch.total_pages = tot;
+                            }
+                        } else {
+                            ch.total_pages = 0;
+                            if folder.last_chapter_key.as_deref() == Some(ch_key.as_str()) {
+                                folder.last_chapter_key = None;
+                                folder.last_chapter_title = None;
+                                folder.last_page = 0;
+                                folder.last_total_pages = 0;
+                            }
                         }
                         ch.updated_at = ts;
+                    }
+                    if !completed {
+                        self.config
+                            .document_bookmarks
+                            .remove(&entry.path.to_string_lossy().to_string());
                     }
                     if completed {
                         self.tracker.upsert_history_entry(
@@ -2542,9 +2861,59 @@ impl AetherApp {
         }
         if !self.anonymous_mode {
             let _ = self.tracker.save();
+            if !completed {
+                let _ = self.config.save();
+            }
         }
         self.recompute_filtered_library_indices();
         self.refresh_home_catalog();
+    }
+
+    pub fn compute_slide_delta(
+        &self,
+        from: &NavLocation,
+        to: &NavLocation,
+        is_back: bool,
+    ) -> (f32, f32) {
+        match (from, to) {
+            (
+                NavLocation::Home {
+                    section: fs,
+                    tab: ft,
+                    ..
+                },
+                NavLocation::Home {
+                    section: ts,
+                    tab: tt,
+                    ..
+                },
+            ) => {
+                if fs != ts {
+                    let dx = if Self::library_section_order(*ts) > Self::library_section_order(*fs) {
+                        150.0
+                    } else {
+                        -150.0
+                    };
+                    (dx, 0.0)
+                } else if ft != tt {
+                    let dy = if Self::home_tab_order(*tt) > Self::home_tab_order(*ft) {
+                        110.0
+                    } else {
+                        -110.0
+                    };
+                    (0.0, dy)
+                } else {
+                    (0.0, if is_back { -110.0 } else { 110.0 })
+                }
+            }
+            (NavLocation::Home { .. }, NavLocation::Library(_))
+            | (NavLocation::Home { .. }, NavLocation::File { .. })
+            | (NavLocation::Library(_), NavLocation::File { .. }) => (180.0, 0.0),
+            (NavLocation::Library(_), NavLocation::Home { .. })
+            | (NavLocation::File { .. }, NavLocation::Home { .. })
+            | (NavLocation::File { .. }, NavLocation::Library(_)) => (-180.0, 0.0),
+            _ => (if is_back { -180.0 } else { 180.0 }, 0.0),
+        }
     }
 
     pub fn current_nav_location(&self) -> Option<NavLocation> {

@@ -1,6 +1,7 @@
 pub mod config;
 pub mod error;
 pub mod find_sync;
+pub mod migration;
 pub mod natural_sort;
 pub mod scheduler;
 pub mod tracking;
@@ -12,11 +13,15 @@ pub use config::{
 };
 pub use error::{AetherError, AetherResult};
 pub use find_sync::{
-    add_manga_root_to_find_config, find_config_dir, find_config_file, find_progress_file,
-    is_under_manga_root, load_find_favorites_and_hidden, load_find_manga_config,
-    merge_find_progress_into_tracker, remove_manga_root_from_find_config, set_find_hidden,
-    sync_chapter_progress_to_find, sync_folder_chapters_to_find, toggle_find_favorite,
-    FindMangaConfig,
+    add_library_root_to_find_config, add_manga_root_to_find_config, find_config_dir,
+    find_config_file, find_progress_file, is_under_manga_root, is_under_root_or_work,
+    load_find_favorites_and_hidden, load_find_manga_config, merge_find_progress_into_tracker,
+    merge_find_progress_into_tracker_with_works, remove_library_root_from_find_config,
+    remove_manga_root_from_find_config, set_find_hidden, sync_chapter_progress_to_find,
+    sync_folder_chapters_to_find, toggle_find_favorite, FindMangaConfig,
+};
+pub use migration::{
+    discover_migration_roots, migrate_root_progress, MigrationReport, MigrationRootInfo,
 };
 pub use natural_sort::{extract_chapter_badge, natural_cmp, smart_chapter_cmp};
 pub use scheduler::{SharedScheduler, TaskPriority, TaskScheduler};

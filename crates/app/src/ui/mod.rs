@@ -157,8 +157,15 @@ impl AetherApp {
                 bot_interactive,
             );
 
-            let mut stack = Stack::new()
-                .push(container(main_row).width(Length::Fill).height(Length::Fill));
+            let mut stack = Stack::new().push(
+                container(crate::widgets::transition_slide::TransitionSlide::new(
+                    main_row,
+                    self.view_slide_x,
+                    self.view_slide_y,
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill),
+            );
 
             if let Some(err) = &self.error_banner {
                 stack = stack.push(
@@ -306,15 +313,19 @@ impl AetherApp {
             ));
         }
 
-        if !self.library_items.is_empty() && self.content_type != ActiveContentType::Library {
-            left_group = left_group.push(tip(
-                button(icon(IconKind::Library, 16.0))
-                    .padding([6, 8])
-                    .style(scrim_icon_button_style(false, false))
-                    .on_press(Message::ReturnToLibrary),
-                "Back to Folder Library",
-                tooltip::Position::Bottom,
-            ));
+        if self.content_type == ActiveContentType::Library
+            || (!self.library_items.is_empty() && self.is_active_file_in_tracked_library())
+        {
+            if self.content_type != ActiveContentType::Library {
+                left_group = left_group.push(tip(
+                    button(icon(IconKind::Library, 16.0))
+                        .padding([6, 8])
+                        .style(scrim_icon_button_style(false, false))
+                        .on_press(Message::ReturnToLibrary),
+                    "Back to Folder Library",
+                    tooltip::Position::Bottom,
+                ));
+            }
         }
 
         if self.content_type == ActiveContentType::Library && self.last_reading_session.is_some() {
@@ -335,7 +346,8 @@ impl AetherApp {
             ));
         }
 
-        if self.library_root.is_some() {
+        if self.content_type == ActiveContentType::Library || self.is_active_file_in_tracked_library()
+        {
             let is_tracked = self.is_current_folder_tracked();
             left_group = left_group.push(tip(
                 button(icon(
@@ -506,18 +518,6 @@ impl AetherApp {
             };
 
             right_group = right_group
-                .push(tip(
-                    button(icon(IconKind::Moon, 16.0))
-                        .padding([6, 8])
-                        .style(scrim_icon_button_style(self.doc_dark_mode, true))
-                        .on_press(Message::ToggleDocDarkMode),
-                    if self.doc_dark_mode {
-                        "Dark Mode ON — Illustrations Preserved (Shift+D)"
-                    } else {
-                        "Smart Dark Mode for Novels & PDFs (Shift+D)"
-                    },
-                    tooltip::Position::Bottom,
-                ))
                 .push(tip(
                     button(icon(IconKind::OcrScan, 16.0))
                         .padding([6, 8])
@@ -794,10 +794,23 @@ impl AetherApp {
                     thumb_textures: &self.doc_thumb_view_map,
                     search_hits: &self.doc_search_hits,
                     active_search_hit: self.doc_search_current,
-                    prev_chapter_label: self.prev_chapter_entry().map(|e| e.title.as_str()),
-                    next_chapter_label: self.next_chapter_entry().map(|e| e.title.as_str()),
-                    current_chapter_label: self.current_chapter_entry().map(|e| e.title.as_str()),
-                    has_library: self.library_items.len() > 1,
+                    prev_chapter_label: if self.is_active_file_in_tracked_library() {
+                        self.prev_chapter_entry().map(|e| e.title.as_str())
+                    } else {
+                        None
+                    },
+                    next_chapter_label: if self.is_active_file_in_tracked_library() {
+                        self.next_chapter_entry().map(|e| e.title.as_str())
+                    } else {
+                        None
+                    },
+                    current_chapter_label: if self.is_active_file_in_tracked_library() {
+                        self.current_chapter_entry().map(|e| e.title.as_str())
+                    } else {
+                        None
+                    },
+                    has_library: self.is_active_file_in_tracked_library()
+                        && self.library_items.len() > 1,
                 })
             }
             ActiveContentType::Image => {
@@ -1169,22 +1182,6 @@ impl AetherApp {
                     .style(srv_btn_style)
                     .on_press(Message::ClearHomeBgImage),
                 horizontal_space(),
-                button(
-                    self.txt_med(if self.config.novel_auto_dark_mode {
-                        "Novels Dark: ON"
-                    } else {
-                        "Novels Dark: OFF"
-                    })
-                    .size(11)
-                    .color(if self.config.novel_auto_dark_mode {
-                        Color::from_rgb8(255, 214, 10)
-                    } else {
-                        p.text_muted
-                    }),
-                )
-                .padding([6, 10])
-                .style(srv_btn_style)
-                .on_press(Message::SetNovelAutoDarkMode(!self.config.novel_auto_dark_mode)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -1322,7 +1319,175 @@ impl AetherApp {
                 );
         }
 
-        let modal_w = (self.window_width - 48.0).clamp(360.0, 520.0);
+        let find_installed = aether_core::find_config_file()
+            .map(|cf| cf.is_file())
+            .unwrap_or(false);
+        let mut roots_col = column![
+            row![
+                icon(IconKind::OpenFolder, 15.0),
+                self.txt_med(if find_installed {
+                    "Library Root Folders (Synced with Find)"
+                } else {
+                    "Library Root Folders (Standalone)"
+                })
+                .size(12)
+                .color(p.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            self.txt("Parent folders containing multiple Manga or Novels works. Single works can be added directly from the sidebar.")
+                .size(11)
+                .color(p.text_muted),
+            row![
+                button(self.txt_med("+ Manga Root").size(11).color(p.accent))
+                    .padding([6, 10])
+                    .style(srv_btn_style)
+                    .on_press(Message::AddMangaRootFolder),
+                button(self.txt_med("+ Novels Root").size(11).color(p.accent))
+                    .padding([6, 10])
+                    .style(srv_btn_style)
+                    .on_press(Message::AddNovelRootFolder),
+            ]
+            .spacing(6),
+        ]
+        .spacing(7);
+
+        for r_path in self.all_manga_roots() {
+            let is_local = self.config.manga_root_folders.iter().any(|x| x == &r_path);
+            let is_find = self.find_manga_roots.iter().any(|x| x == &r_path);
+            let label = format!(
+                "Manga · {}",
+                r_path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| r_path.to_string_lossy().to_string())
+            );
+            let mut rr = row![
+                self.txt_med(label).size(11).color(p.text_primary),
+                horizontal_space(),
+                self.txt(if is_find { "Find" } else { "Local" })
+                    .size(10)
+                    .color(p.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if is_local {
+                rr = rr.push(
+                    button(icon(IconKind::Close, 11.0))
+                        .padding([3, 6])
+                        .style(icon_button_style(p))
+                        .on_press(Message::RemoveMangaRootFolder(r_path)),
+                );
+            }
+            roots_col = roots_col.push(rr);
+        }
+        for r_path in self.all_novel_roots() {
+            let is_local = self.config.novel_root_folders.iter().any(|x| x == &r_path);
+            let is_find = self.find_novel_roots.iter().any(|x| x == &r_path);
+            let label = format!(
+                "Novels · {}",
+                r_path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| r_path.to_string_lossy().to_string())
+            );
+            let mut rr = row![
+                self.txt_med(label).size(11).color(p.text_primary),
+                horizontal_space(),
+                self.txt(if is_find { "Find" } else { "Local" })
+                    .size(10)
+                    .color(p.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if is_local {
+                rr = rr.push(
+                    button(icon(IconKind::Close, 11.0))
+                        .padding([3, 6])
+                        .style(icon_button_style(p))
+                        .on_press(Message::RemoveNovelRootFolder(r_path)),
+                );
+            }
+            roots_col = roots_col.push(rr);
+        }
+
+        let find_cfg_now = aether_core::load_find_manga_config();
+        let mig_roots = aether_core::discover_migration_roots(
+            &self.config,
+            &self.tracker,
+            &find_cfg_now,
+        );
+        let mut mig_col = column![
+            row![
+                icon(IconKind::Refresh, 15.0),
+                self.txt_med("Progress Migration").size(12).color(p.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            self.txt("Relocate a moved drive or parent folder safely without losing progress. Backups are created automatically.")
+                .size(11)
+                .color(p.text_muted),
+        ]
+        .spacing(7);
+        if mig_roots.is_empty() {
+            mig_col = mig_col.push(
+                self.txt("No tracked folders yet.")
+                    .size(11)
+                    .color(p.text_muted),
+            );
+        } else {
+            for mr in mig_roots {
+                let name = mr
+                    .old_path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| mr.old_path.to_string_lossy().to_string());
+                let status_col = if mr.exists {
+                    Color::from_rgb8(48, 209, 88)
+                } else {
+                    Color::from_rgb8(255, 159, 10)
+                };
+                let status_lbl = if mr.exists { "Found" } else { "Missing" };
+                mig_col = mig_col.push(
+                    row![
+                        column![
+                            row![
+                                self.txt_med(format!("{} · {}", mr.kind_label, name))
+                                    .size(11)
+                                    .color(p.text_primary),
+                                self.txt_med(status_lbl).size(10).color(status_col),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            self.txt(format!(
+                                "{} ({} ch)",
+                                mr.old_path.to_string_lossy(),
+                                mr.tracked_chapters
+                            ))
+                            .size(10)
+                            .color(p.text_muted),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        button(self.txt_med("Relocate...").size(11).color(p.accent))
+                            .padding([5, 10])
+                            .style(srv_btn_style)
+                            .on_press(Message::StartMigrateRoot(mr.old_path)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        if let Some(msg) = &self.migration_status {
+            mig_col = mig_col.push(
+                self.txt_med(msg)
+                    .size(11)
+                    .color(Color::from_rgb8(48, 209, 88)),
+            );
+        }
+
+        let modal_w = (self.window_width - 48.0).clamp(360.0, 540.0);
         let modal_body_h = (self.window_height - 170.0).clamp(260.0, 560.0);
 
         let modal_card = container(
@@ -1358,6 +1523,14 @@ impl AetherApp {
                         .padding(12)
                         .width(Length::Fill)
                         .style(section_box_style),
+                        container(roots_col)
+                            .padding(12)
+                            .width(Length::Fill)
+                            .style(section_box_style),
+                        container(mig_col)
+                            .padding(12)
+                            .width(Length::Fill)
+                            .style(section_box_style),
                         container(bg_section)
                             .padding(12)
                             .width(Length::Fill)
@@ -1467,7 +1640,7 @@ impl AetherApp {
         p: UiPalette,
         menu: &crate::app::messages::ContextMenuState,
     ) -> Element<'_, Message> {
-        let menu_w = 224.0;
+        let menu_w = 232.0;
         let menu_item = |label: String, danger: bool, msg: Message| {
             button(
                 self.txt_med(label)
@@ -1479,7 +1652,7 @@ impl AetherApp {
                     }),
             )
             .width(Length::Fill)
-            .padding([8, 12])
+            .padding([9, 12])
             .style(move |_t, status| button::Style {
                 background: if matches!(status, button::Status::Hovered) {
                     Some(Background::Color(p.bg_selected))
@@ -1488,7 +1661,7 @@ impl AetherApp {
                 },
                 text_color: p.text_primary,
                 border: Border {
-                    radius: 8.0.into(),
+                    radius: 7.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1496,15 +1669,25 @@ impl AetherApp {
             .on_press(msg)
         };
 
-        let mut items = Column::new().spacing(2);
+        // Zero spacing between menu items + 100% solid opaque menu card so ZERO pixels leak behind!
+        let mut items = Column::new().spacing(0);
         match &menu.target {
             ContextMenuTarget::Series(folder_path) => {
-                let canon = std::fs::canonicalize(folder_path)
-                    .unwrap_or_else(|_| folder_path.clone())
-                    .to_string_lossy()
-                    .to_string();
+                let canon_p = std::fs::canonicalize(folder_path)
+                    .unwrap_or_else(|_| folder_path.clone());
+                let canon = canon_p.to_string_lossy().to_string();
                 let is_fav = self.find_favorites.contains(&canon);
                 let is_pin = self.tracker.is_folder_pinned(folder_path);
+                let is_single_manga = self
+                    .config
+                    .manga_work_folders
+                    .iter()
+                    .any(|w| std::fs::canonicalize(w).unwrap_or_else(|_| w.clone()) == canon_p);
+                let is_single_novel = self
+                    .config
+                    .novel_work_folders
+                    .iter()
+                    .any(|w| std::fs::canonicalize(w).unwrap_or_else(|_| w.clone()) == canon_p);
                 items = items
                     .push(menu_item(
                         "Open Series".into(),
@@ -1536,24 +1719,43 @@ impl AetherApp {
                         "Open in File Manager".into(),
                         false,
                         Message::ContextOpenInFileManager(folder_path.clone()),
-                    ))
-                    .push(menu_item(
-                        "Hide Series".into(),
-                        true,
-                        Message::ContextHidePaths(vec![folder_path.clone()]),
                     ));
+                if is_single_novel {
+                    items = items.push(menu_item(
+                        "Remove from Library".into(),
+                        true,
+                        Message::RemoveNovelWork(folder_path.clone()),
+                    ));
+                } else if is_single_manga {
+                    items = items.push(menu_item(
+                        "Remove from Library".into(),
+                        true,
+                        Message::RemoveMangaWork(folder_path.clone()),
+                    ));
+                }
+                items = items.push(menu_item(
+                    "Hide Series".into(),
+                    true,
+                    Message::ContextHidePaths(vec![folder_path.clone()]),
+                ));
             }
             ContextMenuTarget::HomeChapter {
                 folder_path,
                 chapter_path,
                 title: _,
-                completed,
+                completed: hint_completed,
             } => {
                 let canon = std::fs::canonicalize(chapter_path)
                     .unwrap_or_else(|_| chapter_path.clone())
                     .to_string_lossy()
                     .to_string();
                 let is_fav = self.find_favorites.contains(&canon);
+                let live_prog = self.tracker.chapter_progress(folder_path, chapter_path);
+                let is_completed = live_prog.map(|c| c.completed).unwrap_or(*hint_completed);
+                let is_in_progress = live_prog
+                    .map(|c| !c.completed && (c.page > 0 || c.total_pages > 0))
+                    .unwrap_or(false);
+
                 items = items
                     .push(menu_item(
                         "Open".into(),
@@ -1570,29 +1772,74 @@ impl AetherApp {
                             folder_path: folder_path.clone(),
                             resume_directly: false,
                         },
-                    ))
-                    .push(menu_item(
-                        if *completed {
-                            "Mark as Unread".into()
-                        } else {
-                            "Mark as Read".into()
-                        },
+                    ));
+
+                if is_completed {
+                    items = items.push(menu_item(
+                        "Mark as Unread".into(),
                         false,
                         Message::ContextMarkPathRead {
                             folder_path: folder_path.clone(),
                             chapter_path: chapter_path.clone(),
-                            completed: !*completed,
+                            completed: false,
                         },
-                    ))
-                    .push(menu_item(
-                        if is_fav {
-                            "Remove from Favorites".into()
-                        } else {
-                            "Add to Favorites".into()
-                        },
+                    ));
+                } else {
+                    items = items.push(menu_item(
+                        "Mark as Read".into(),
                         false,
-                        Message::ContextToggleFavorite(chapter_path.clone()),
-                    ))
+                        Message::ContextMarkPathRead {
+                            folder_path: folder_path.clone(),
+                            chapter_path: chapter_path.clone(),
+                            completed: true,
+                        },
+                    ));
+                    if is_in_progress {
+                        items = items.push(menu_item(
+                            "Mark as Unread".into(),
+                            false,
+                            Message::ContextMarkPathRead {
+                                folder_path: folder_path.clone(),
+                                chapter_path: chapter_path.clone(),
+                                completed: false,
+                            },
+                        ));
+                    }
+                }
+
+                items = items.push(menu_item(
+                    if is_fav {
+                        "Remove from Favorites".into()
+                    } else {
+                        "Add to Favorites".into()
+                    },
+                    false,
+                    Message::ContextToggleFavorite(chapter_path.clone()),
+                ));
+                let is_doc_ext = matches!(
+                    chapter_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .as_deref(),
+                    Some("pdf") | Some("cbz")
+                );
+                if is_doc_ext && self.is_path_under_novel_roots(chapter_path) {
+                    if crate::app::dark_mode_jobs::has_valid_dark_mode_backup(chapter_path) {
+                        items = items.push(menu_item(
+                            "Restore Light Mode".into(),
+                            false,
+                            Message::RestoreNovelLightMode(chapter_path.clone()),
+                        ));
+                    } else {
+                        items = items.push(menu_item(
+                            "Make Dark Mode".into(),
+                            false,
+                            Message::StartNovelDarkModeConvert(chapter_path.clone()),
+                        ));
+                    }
+                }
+                items = items
                     .push(menu_item(
                         "Open in File Manager".into(),
                         false,
@@ -1611,30 +1858,66 @@ impl AetherApp {
             }
             ContextMenuTarget::Chapter(idx) => {
                 if let Some(entry) = self.library_items.get(*idx) {
-                    let canon = std::fs::canonicalize(&entry.path)
-                        .unwrap_or_else(|_| entry.path.clone())
-                        .to_string_lossy()
-                        .to_string();
-                    let is_fav = self.find_favorites.contains(&canon);
-                    items = items
-                        .push(menu_item(
+                    if entry.kind == crate::app::messages::LibraryItemKind::SubFolder {
+                        items = items
+                            .push(menu_item(
+                                "Open Folder".into(),
+                                false,
+                                Message::OpenLibraryItem(*idx),
+                            ))
+                            .push(menu_item(
+                                "Open in File Manager".into(),
+                                false,
+                                Message::ContextOpenInFileManager(entry.path.clone()),
+                            ))
+                            .push(menu_item(
+                                "Hide Folder".into(),
+                                true,
+                                Message::ContextHidePaths(vec![entry.path.clone()]),
+                            ));
+                    } else {
+                        let canon = std::fs::canonicalize(&entry.path)
+                            .unwrap_or_else(|_| entry.path.clone())
+                            .to_string_lossy()
+                            .to_string();
+                        let is_fav = self.find_favorites.contains(&canon);
+                        let is_in_progress = !entry.completed
+                            && entry.saved_page.map(|pg| pg > 0).unwrap_or(false);
+                        items = items.push(menu_item(
                             "Open Chapter".into(),
                             false,
                             Message::OpenLibraryItem(*idx),
-                        ))
-                        .push(menu_item(
-                            if entry.completed {
-                                "Mark as Unread".into()
-                            } else {
-                                "Mark as Read".into()
-                            },
-                            false,
-                            Message::ContextMarkChapterRead {
-                                entry_index: *idx,
-                                completed: !entry.completed,
-                            },
-                        ))
-                        .push(menu_item(
+                        ));
+                        if entry.completed {
+                            items = items.push(menu_item(
+                                "Mark as Unread".into(),
+                                false,
+                                Message::ContextMarkChapterRead {
+                                    entry_index: *idx,
+                                    completed: false,
+                                },
+                            ));
+                        } else {
+                            items = items.push(menu_item(
+                                "Mark as Read".into(),
+                                false,
+                                Message::ContextMarkChapterRead {
+                                    entry_index: *idx,
+                                    completed: true,
+                                },
+                            ));
+                            if is_in_progress {
+                                items = items.push(menu_item(
+                                    "Mark as Unread".into(),
+                                    false,
+                                    Message::ContextMarkChapterRead {
+                                        entry_index: *idx,
+                                        completed: false,
+                                    },
+                                ));
+                            }
+                        }
+                        items = items.push(menu_item(
                             if is_fav {
                                 "Remove from Favorites".into()
                             } else {
@@ -1642,49 +1925,77 @@ impl AetherApp {
                             },
                             false,
                             Message::ContextToggleFavorite(entry.path.clone()),
-                        ))
-                        .push(menu_item(
-                            "Open in File Manager".into(),
-                            false,
-                            Message::ContextOpenInFileManager(entry.path.clone()),
-                        ))
-                        .push(menu_item(
-                            "Hide Chapter".into(),
-                            false,
-                            Message::ContextHidePaths(vec![entry.path.clone()]),
-                        ))
-                        .push(menu_item(
-                            "Delete Chapter".into(),
-                            true,
-                            Message::ContextDeleteChapters(vec![entry.path.clone()]),
                         ));
+                        let is_doc_ext = matches!(
+                            entry.kind,
+                            crate::app::messages::LibraryItemKind::Pdf
+                                | crate::app::messages::LibraryItemKind::Cbz
+                        );
+                        if is_doc_ext && self.is_path_under_novel_roots(&entry.path) {
+                            if crate::app::dark_mode_jobs::has_valid_dark_mode_backup(&entry.path) {
+                                items = items.push(menu_item(
+                                    "Restore Light Mode".into(),
+                                    false,
+                                    Message::RestoreNovelLightMode(entry.path.clone()),
+                                ));
+                            } else {
+                                items = items.push(menu_item(
+                                    "Make Dark Mode".into(),
+                                    false,
+                                    Message::StartNovelDarkModeConvert(entry.path.clone()),
+                                ));
+                            }
+                        }
+                        items = items
+                            .push(menu_item(
+                                "Open in File Manager".into(),
+                                false,
+                                Message::ContextOpenInFileManager(entry.path.clone()),
+                            ))
+                            .push(menu_item(
+                                "Hide Chapter".into(),
+                                false,
+                                Message::ContextHidePaths(vec![entry.path.clone()]),
+                            ))
+                            .push(menu_item(
+                                "Delete Chapter".into(),
+                                true,
+                                Message::ContextDeleteChapters(vec![entry.path.clone()]),
+                            ));
+                    }
                 } else {
                     items = items.push(menu_item("Close".into(), false, Message::CloseContextMenu));
                 }
             }
         }
 
-        let card = container(items)
-            .width(Length::Fixed(menu_w))
-            .padding(6)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(if p.is_light {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.96)
-                } else {
-                    Color::from_rgba8(28, 28, 30, 0.96)
-                })),
-                border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-                    width: 1.0,
-                    radius: 12.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
-                    offset: Vector::new(0.0, 10.0),
-                    blur_radius: 28.0,
-                },
-                ..Default::default()
-            });
+        let card = iced::widget::opaque(
+            container(items)
+                .width(Length::Fixed(menu_w))
+                .padding(5)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if p.is_light {
+                        Color::WHITE
+                    } else {
+                        Color::from_rgb8(30, 30, 34)
+                    })),
+                    border: Border {
+                        color: if p.is_light {
+                            Color::from_rgba(0.0, 0.0, 0.0, 0.14)
+                        } else {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.12)
+                        },
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
+                        offset: Vector::new(0.0, 12.0),
+                        blur_radius: 30.0,
+                    },
+                    ..Default::default()
+                }),
+        );
 
         let px = menu.pos.0.clamp(8.0, (self.window_width - menu_w - 12.0).max(8.0));
         let py = menu.pos.1.clamp(8.0, (self.window_height - 260.0).max(8.0));

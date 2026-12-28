@@ -408,6 +408,48 @@ pub fn menu_row_style(
     }
 }
 
+/// Completely transparent button style for items wrapped inside a `HoverCard`.
+pub fn transparent_button_style(p: UiPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, _status: button::Status| button::Style {
+        background: None,
+        text_color: p.text_primary,
+        border: Border::default(),
+        ..Default::default()
+    }
+}
+
+/// Subtle heavier indicator tint for the `⋯` actions button inside a unified `HoverCard`.
+pub fn card_more_button_style(p: UiPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(if p.is_light {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.12)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+            })),
+            button::Status::Pressed => Some(Background::Color(if p.is_light {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.18)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.22)
+            })),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: match status {
+                button::Status::Hovered | button::Status::Pressed => p.text_primary,
+                _ => p.text_muted,
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
 /// Completely borderless floating item button: transparent at rest, ultra-subtle tint on hover.
 pub fn floating_item_style(p: UiPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme: &Theme, status: button::Status| {

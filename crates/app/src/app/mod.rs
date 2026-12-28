@@ -1,3 +1,4 @@
+pub mod dark_mode_jobs;
 pub mod document;
 pub mod editor;
 pub mod library;
@@ -82,9 +83,12 @@ pub struct AetherApp {
     pub nav_forward_stack: Vec<NavLocation>,
     pub is_replaying_nav: bool,
     pub find_manga_roots: Vec<PathBuf>,
+    pub find_novel_roots: Vec<PathBuf>,
     pub find_custom_posters: HashMap<String, PathBuf>,
     pub find_favorites: HashSet<String>,
     pub find_hidden: HashSet<String>,
+    pub dark_mode_job: Option<dark_mode_jobs::DarkModeJobProgress>,
+    pub migration_status: Option<String>,
     pub home_tab: HomeTab,
     pub library_section: LibrarySection,
     pub home_selected_root: Option<PathBuf>,
@@ -106,6 +110,10 @@ pub struct AetherApp {
     pub doc_dark_mode: bool,
     pub home_bg_handle: Option<(u32, u32, ImageHandle)>,
     pub home_bg_gen: u64,
+    pub view_slide_x: f32,
+    pub view_slide_y: f32,
+    pub view_slide_start: (f32, f32),
+    pub view_slide_progress: f32,
 
     // Minimalist LAN Manga Server state
     pub manga_server_running: bool,
@@ -254,12 +262,14 @@ impl AetherApp {
 
         let thumb_cap = NonZeroUsize::new(64).expect("non-zero thumb cache");
         let cover_cap = NonZeroUsize::new(160).expect("non-zero cover cache");
+        dark_mode_jobs::prune_expired_backups();
         let mut tracker = LibraryTracker::load();
         let find_cfg = aether_core::load_find_manga_config();
         let mut merged_roots = find_cfg.manga_roots.clone();
-        for r in config
-            .manga_root_folders
+        for r in find_cfg
+            .novel_roots
             .iter()
+            .chain(config.manga_root_folders.iter())
             .chain(config.novel_root_folders.iter())
         {
             let canon = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
@@ -267,9 +277,23 @@ impl AetherApp {
                 merged_roots.push(canon);
             }
         }
-        let mut tracker_dirty =
-            aether_core::merge_find_progress_into_tracker(&mut tracker, &merged_roots);
-        if tracker.backfill_history_from_roots(&merged_roots) {
+        let mut merged_works = Vec::new();
+        for w in config
+            .manga_work_folders
+            .iter()
+            .chain(config.novel_work_folders.iter())
+        {
+            let canon = std::fs::canonicalize(w).unwrap_or_else(|_| w.clone());
+            if canon.is_dir() && !merged_works.contains(&canon) {
+                merged_works.push(canon);
+            }
+        }
+        let mut tracker_dirty = aether_core::merge_find_progress_into_tracker_with_works(
+            &mut tracker,
+            &merged_roots,
+            &merged_works,
+        );
+        if tracker.backfill_history_from_scope(&merged_roots, &merged_works) {
             tracker_dirty = true;
         }
         if tracker_dirty {
@@ -318,9 +342,12 @@ impl AetherApp {
             nav_forward_stack: Vec::new(),
             is_replaying_nav: false,
             find_manga_roots: find_cfg.manga_roots,
+            find_novel_roots: find_cfg.novel_roots,
             find_custom_posters: find_cfg.custom_posters,
             find_favorites,
             find_hidden,
+            dark_mode_job: None,
+            migration_status: None,
             home_tab: HomeTab::ReadingNow,
             library_section: LibrarySection::Manga,
             home_selected_root: None,
@@ -342,6 +369,10 @@ impl AetherApp {
             doc_dark_mode: false,
             home_bg_handle: None,
             home_bg_gen: 0,
+            view_slide_x: 0.0,
+            view_slide_y: 0.0,
+            view_slide_start: (0.0, 0.0),
+            view_slide_progress: 1.0,
             manga_server_running: false,
             manga_server_url: crate::server::lan_url(config.manga_server_port),
             manga_server_error: None,
@@ -488,6 +519,36 @@ impl AetherApp {
         (app, Task::batch(boot_tasks))
     }
 
+    pub const fn home_tab_order(tab: HomeTab) -> i32 {
+        match tab {
+            HomeTab::ReadingNow => 0,
+            HomeTab::Favorites => 1,
+            HomeTab::Search => 2,
+            HomeTab::AllManga => 3,
+            HomeTab::History => 4,
+        }
+    }
+
+    pub const fn library_section_order(sec: LibrarySection) -> i32 {
+        match sec {
+            LibrarySection::Manga => 0,
+            LibrarySection::Novels => 1,
+        }
+    }
+
+    /// Starts a pre-calculated GPU-clipped directional slide transition inside the right pane.
+    /// `(start_x, start_y)` is the initial offset; cubic ease-out smoothly lands at `(0, 0)`.
+    pub fn trigger_slide_transition(&mut self, start_x: f32, start_y: f32) {
+        if start_x.abs() < 1.0 && start_y.abs() < 1.0 {
+            return;
+        }
+        self.view_slide_start = (start_x, start_y);
+        self.view_slide_x = start_x;
+        self.view_slide_y = start_y;
+        self.view_slide_progress = 0.0;
+        self.last_ui_tick = Some(Instant::now());
+    }
+
     pub fn sync_palette_and_save(&mut self) {
         self.palette = UiPalette::from_config(self.config.ui_theme, self.config.accent_rgb);
         let _ = self.config.save();
@@ -522,16 +583,28 @@ impl AetherApp {
         self.set_cursor_hidden_state(false);
     }
 
-    pub fn update_top_bar_hover(&mut self, y: f32) {
+    pub fn update_top_bar_hover(&mut self, x: f32, y: f32) {
         if !self.is_auto_hide_mode() {
             self.top_bar_target = 1.0;
             return;
         }
+        if self.doc_is_scrubbing {
+            self.top_bar_target = 0.0;
+            return;
+        }
+        let right_guard = if matches!(
+            self.content_type,
+            ActiveContentType::Pdf | ActiveContentType::Cbz
+        ) {
+            self.window_width - 76.0
+        } else {
+            f32::INFINITY
+        };
         if self.top_bar_target > 0.5 {
             if y > HEADER_HEIGHT + 12.0 {
                 self.top_bar_target = 0.0;
             }
-        } else if y <= HEADER_HEIGHT {
+        } else if y <= HEADER_HEIGHT && x < right_guard {
             self.top_bar_target = 1.0;
         }
     }
@@ -779,6 +852,8 @@ impl AetherApp {
 
         let needs_tick = (self.top_bar_anim - self.top_bar_target).abs() > 0.002
             || (self.bottom_hud_anim - self.bottom_hud_target).abs() > 0.002
+            || self.view_slide_progress < 1.0
+            || self.dark_mode_job.is_some()
             || self.library_wheel_target_y.is_some()
             || self.key_scroll_down_held
             || self.key_scroll_up_held

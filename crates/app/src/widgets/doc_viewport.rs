@@ -609,7 +609,11 @@ where
 
         if self.is_fullscreen {
             if let Event::Mouse(mouse::Event::CursorMoved { position }) = &event {
-                let is_top = position.y - bounds.y < 52.0 && bounds.contains(*position);
+                let over_scrollbar = position.x >= bounds.x + bounds.width - 76.0;
+                let is_top = !state.is_scrubbing
+                    && !over_scrollbar
+                    && position.y - bounds.y < 52.0
+                    && bounds.contains(*position);
                 if is_top != state.last_top_hover {
                     state.last_top_hover = is_top;
                     shell.publish(Message::FullscreenCursorTop(is_top));

@@ -14,16 +14,16 @@ use iced::{Background, Border, Color, Element, Event, Length, Point, Rectangle, 
 use std::collections::HashSet;
 
 pub const GRID_PADDING_X: f32 = 34.0;
-pub const GRID_PADDING_Y: f32 = 10.0;
-pub const GRID_GAP: f32 = 24.0;
+pub const GRID_PADDING_Y: f32 = 12.0;
+pub const GRID_GAP: f32 = 26.0;
 pub const GRID_SCROLLBAR_W: f32 = 8.0;
-pub const MIN_CARD_W: f32 = 196.0;
-pub const MAX_CARD_W: f32 = 252.0;
+pub const MIN_CARD_W: f32 = 256.0;
+pub const MAX_CARD_W: f32 = 340.0;
 pub const COVER_ASPECT_H_OVER_W: f32 = 1.40;
-pub const CARD_FOOTER_H: f32 = 58.0;
-pub const CARD_RADIUS: f32 = 11.0;
-pub const MORE_BTN_W: f32 = 30.0;
-pub const MORE_BTN_H: f32 = 26.0;
+pub const CARD_FOOTER_H: f32 = 66.0;
+pub const CARD_RADIUS: f32 = 12.0;
+pub const MORE_BTN_W: f32 = 34.0;
+pub const MORE_BTN_H: f32 = 28.0;
 
 #[inline]
 fn shaping_for(s: &str) -> Shaping {
@@ -53,9 +53,11 @@ impl LibraryGridMetrics {
         let safe_h = vp_h.max(120.0);
         let avail_w = (safe_w - GRID_PADDING_X * 2.0 - GRID_SCROLLBAR_W).max(MIN_CARD_W);
 
+        let max_cols = if avail_w > 1850.0 { 5usize } else { 4usize };
         let cols = ((avail_w + GRID_GAP) / (MIN_CARD_W + GRID_GAP))
             .floor()
             .max(1.0) as usize;
+        let cols = cols.min(max_cols);
         let raw_card_w = (avail_w - GRID_GAP * (cols.saturating_sub(1) as f32)) / cols as f32;
         let card_w = raw_card_w.clamp(MIN_CARD_W, MAX_CARD_W).round();
         let cover_h = (card_w * COVER_ASPECT_H_OVER_W).round();
@@ -808,8 +810,8 @@ where
                 renderer.fill_text(
                     Text {
                         content: ltr_title,
-                        bounds: Size::new(cover_rect.width, 22.0),
-                        size: iced::Pixels(16.0),
+                        bounds: Size::new(cover_rect.width, 24.0),
+                        size: iced::Pixels(17.5),
                         line_height: LineHeight::default(),
                         font: font_bold,
                         horizontal_alignment: Horizontal::Left,
@@ -817,7 +819,7 @@ where
                         shaping: title_shaping,
                         wrapping: Wrapping::None,
                     },
-                    Point::new(cover_rect.x, text_top + 10.0),
+                    Point::new(cover_rect.x, text_top + 11.0),
                     if data.is_completed {
                         self.text_muted
                     } else if data.is_active {
@@ -835,8 +837,8 @@ where
                 renderer.fill_text(
                     Text {
                         content: ltr_meta,
-                        bounds: Size::new(meta_w, 20.0),
-                        size: iced::Pixels(13.0),
+                        bounds: Size::new(meta_w, 22.0),
+                        size: iced::Pixels(14.0),
                         line_height: LineHeight::default(),
                         font: font_regular,
                         horizontal_alignment: Horizontal::Left,
@@ -844,7 +846,7 @@ where
                         shaping: meta_shaping,
                         wrapping: Wrapping::None,
                     },
-                    Point::new(cover_rect.x, text_top + 33.0),
+                    Point::new(cover_rect.x, text_top + 36.0),
                     self.text_muted,
                     clip_root,
                 );
@@ -868,7 +870,7 @@ where
                         Text {
                             content: "⋯".into(),
                             bounds: Size::new(more_rect.width, more_rect.height),
-                            size: iced::Pixels(18.0),
+                            size: iced::Pixels(20.0),
                             line_height: LineHeight::default(),
                             font: font_bold,
                             horizontal_alignment: Horizontal::Center,
@@ -927,7 +929,7 @@ mod tests {
     #[test]
     fn metrics_fill_width_with_fixed_card_height_and_accurate_visibility() {
         let m = LibraryGridMetrics::compute(1600.0, 800.0, 104);
-        assert!(m.cols >= 5);
+        assert_eq!(m.cols, 4);
         assert_eq!(m.card_h, m.cover_h + CARD_FOOTER_H);
         assert!(m.max_scroll() > 0.0);
 

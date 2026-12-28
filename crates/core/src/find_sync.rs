@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default)]
 pub struct FindMangaConfig {
     pub manga_roots: Vec<PathBuf>,
+    pub novel_roots: Vec<PathBuf>,
     pub custom_posters: HashMap<String, PathBuf>,
 }
 
@@ -54,15 +55,17 @@ pub fn load_find_manga_config_from(cfg_path: &Path) -> FindMangaConfig {
                 continue;
             };
             let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("");
-            if mode != "manga" {
+            if mode != "manga" && mode != "novels" {
                 continue;
             }
             if let Some(p_str) = obj.get("path").and_then(Value::as_str) {
                 let p = PathBuf::from(p_str);
                 if p.is_dir() {
                     let canon = fs::canonicalize(&p).unwrap_or(p);
-                    if !out.manga_roots.contains(&canon) {
+                    if mode == "manga" && !out.manga_roots.contains(&canon) {
                         out.manga_roots.push(canon);
+                    } else if mode == "novels" && !out.novel_roots.contains(&canon) {
+                        out.novel_roots.push(canon);
                     }
                 }
             }
@@ -92,6 +95,19 @@ pub fn is_under_manga_root(dir: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| {
         let r_canon = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         canon != r_canon && canon.starts_with(&r_canon)
+    })
+}
+
+/// Returns `true` when `dir` is strictly inside a registered parent root OR equal to / inside
+/// a standalone registered single work folder (such as `Classroom of the Elite`).
+pub fn is_under_root_or_work(dir: &Path, roots: &[PathBuf], works: &[PathBuf]) -> bool {
+    if is_under_manga_root(dir, roots) {
+        return true;
+    }
+    let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    works.iter().any(|work| {
+        let w_canon = fs::canonicalize(work).unwrap_or_else(|_| work.clone());
+        canon == w_canon || canon.starts_with(&w_canon)
     })
 }
 
@@ -293,10 +309,30 @@ pub fn merge_find_progress_into_tracker(
     merge_find_progress_into_tracker_from(&prog_path, tracker, manga_roots)
 }
 
+pub fn merge_find_progress_into_tracker_with_works(
+    tracker: &mut LibraryTracker,
+    manga_roots: &[PathBuf],
+    works: &[PathBuf],
+) -> bool {
+    let Some(prog_path) = find_progress_file() else {
+        return false;
+    };
+    merge_find_progress_into_tracker_from_with_works(&prog_path, tracker, manga_roots, works)
+}
+
 pub fn merge_find_progress_into_tracker_from(
     prog_path: &Path,
     tracker: &mut LibraryTracker,
     manga_roots: &[PathBuf],
+) -> bool {
+    merge_find_progress_into_tracker_from_with_works(prog_path, tracker, manga_roots, &[])
+}
+
+pub fn merge_find_progress_into_tracker_from_with_works(
+    prog_path: &Path,
+    tracker: &mut LibraryTracker,
+    manga_roots: &[PathBuf],
+    works: &[PathBuf],
 ) -> bool {
     let Ok(raw) = fs::read_to_string(prog_path) else {
         return false;
@@ -318,7 +354,7 @@ pub fn merge_find_progress_into_tracker_from(
             continue;
         };
         let folder_key = LibraryTracker::canonical_folder_key(parent);
-        let under_root = is_under_manga_root(parent, manga_roots);
+        let under_root = is_under_root_or_work(parent, manga_roots, works);
         if !tracker.folders.contains_key(&folder_key) && !under_root {
             continue;
         }
@@ -395,15 +431,28 @@ pub fn merge_find_progress_into_tracker_from(
     changed
 }
 
-/// Registers a manga root folder in Find's `config.json` (`media_libraries`) under `mode: "manga"`.
-pub fn add_manga_root_to_find_config(root_dir: &Path) {
+/// Registers a parent library root folder (`"manga"` or `"novels"`) in Find's `config.json`.
+/// Does nothing if Find is not installed (no existing `config.json`), keeping AetherView standalone.
+pub fn add_library_root_to_find_config(root_dir: &Path, mode: &str) {
     let Some(cfg_path) = find_config_file() else {
         return;
     };
-    add_manga_root_to_find_config_at(&cfg_path, root_dir);
+    if !cfg_path.is_file() {
+        return;
+    }
+    add_library_root_to_find_config_at(&cfg_path, root_dir, mode);
+}
+
+/// Registers a manga root folder in Find's `config.json` (`media_libraries`) under `mode: "manga"`.
+pub fn add_manga_root_to_find_config(root_dir: &Path) {
+    add_library_root_to_find_config(root_dir, "manga");
 }
 
 pub fn add_manga_root_to_find_config_at(cfg_path: &Path, root_dir: &Path) {
+    add_library_root_to_find_config_at(cfg_path, root_dir, "manga");
+}
+
+pub fn add_library_root_to_find_config_at(cfg_path: &Path, root_dir: &Path, mode_str: &str) {
     let Some(parent) = cfg_path.parent() else {
         return;
     };
@@ -423,7 +472,7 @@ pub fn add_manga_root_to_find_config_at(cfg_path: &Path, root_dir: &Path) {
     let folder_name = canon
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "Manga".to_string());
+        .unwrap_or_else(|| if mode_str == "novels" { "Novels".into() } else { "Manga".into() });
 
     let mut libs = root
         .get("media_libraries")
@@ -436,7 +485,7 @@ pub fn add_manga_root_to_find_config_at(cfg_path: &Path, root_dir: &Path) {
             return false;
         };
         let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("");
-        if mode != "manga" {
+        if mode != mode_str {
             return false;
         }
         obj.get("path")
@@ -454,7 +503,7 @@ pub fn add_manga_root_to_find_config_at(cfg_path: &Path, root_dir: &Path) {
         let mut entry = Map::new();
         entry.insert("name".into(), Value::from(folder_name));
         entry.insert("path".into(), Value::from(canon_str));
-        entry.insert("mode".into(), Value::from("manga"));
+        entry.insert("mode".into(), Value::from(mode_str));
         libs.push(Value::Object(entry));
         root.insert("media_libraries".into(), Value::Array(libs));
 
@@ -467,15 +516,24 @@ pub fn add_manga_root_to_find_config_at(cfg_path: &Path, root_dir: &Path) {
     }
 }
 
-/// Removes a manga root folder from Find's `config.json` (`media_libraries`, strictly `mode == "manga"`).
-pub fn remove_manga_root_from_find_config(root_dir: &Path) {
+/// Removes a parent library root folder (`"manga"` or `"novels"`) from Find's `config.json`.
+pub fn remove_library_root_from_find_config(root_dir: &Path, mode: &str) {
     let Some(cfg_path) = find_config_file() else {
         return;
     };
-    remove_manga_root_from_find_config_at(&cfg_path, root_dir);
+    remove_library_root_from_find_config_at(&cfg_path, root_dir, mode);
+}
+
+/// Removes a manga root folder from Find's `config.json` (`media_libraries`, strictly `mode == "manga"`).
+pub fn remove_manga_root_from_find_config(root_dir: &Path) {
+    remove_library_root_from_find_config(root_dir, "manga");
 }
 
 pub fn remove_manga_root_from_find_config_at(cfg_path: &Path, root_dir: &Path) {
+    remove_library_root_from_find_config_at(cfg_path, root_dir, "manga");
+}
+
+pub fn remove_library_root_from_find_config_at(cfg_path: &Path, root_dir: &Path, mode_str: &str) {
     if !cfg_path.is_file() {
         return;
     }
@@ -504,7 +562,7 @@ pub fn remove_manga_root_from_find_config_at(cfg_path: &Path, root_dir: &Path) {
                 return true;
             };
             let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("");
-            if mode != "manga" {
+            if mode != mode_str {
                 return true;
             }
             let p_match = obj

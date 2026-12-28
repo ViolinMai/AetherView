@@ -72,12 +72,17 @@ impl AetherApp {
             (IconKind::Play, "Open".into())
         };
 
+        let back_is_parent = self.library_parent_inside_roots().is_some();
         let back_btn = tip(
             button(icon(IconKind::ArrowLeft, 16.0))
                 .padding([6, 8])
                 .style(icon_button_style(p))
-                .on_press(Message::GoHome),
-            "Back to Reading Now",
+                .on_press(Message::NavigateUpLibraryFolder),
+            if back_is_parent {
+                "Up One Folder"
+            } else {
+                "Back to Reading Now"
+            },
             iced::widget::tooltip::Position::Bottom,
         );
 
@@ -331,14 +336,47 @@ impl AetherApp {
             .into()
         };
 
-        let hero_header = container(
-            column![header_top, sub_row]
-                .spacing(12)
-                .width(Length::Fill),
-        )
-        .padding([20, pad_x])
-        .width(Length::Fill)
-        .style(canvas_backdrop_style(p));
+        let breadcrumbs = self.library_breadcrumbs();
+        let crumb_len = breadcrumbs.len();
+        let crumb_row: Option<iced::Element<'_, Message>> = if crumb_len > 1 {
+            let mut r = row![].spacing(6).align_y(Alignment::Center);
+            for (i, (label, path)) in breadcrumbs.into_iter().enumerate() {
+                if i > 0 {
+                    r = r.push(self.txt("›").size(13).color(p.text_muted));
+                }
+                let is_last = i + 1 == crumb_len;
+                if is_last {
+                    r = r.push(self.txt_med(label).size(13).color(p.text_primary));
+                } else {
+                    r = r.push(
+                        button(self.txt(label).size(13).color(p.accent))
+                            .padding([2, 6])
+                            .style(icon_button_style(p))
+                            .on_press(Message::OpenTrackedSeries {
+                                folder_path: path,
+                                resume_directly: false,
+                            }),
+                    );
+                }
+            }
+            Some(r.into())
+        } else {
+            None
+        };
+
+        let mut header_col = column![header_top].spacing(10).width(Length::Fill);
+        if let Some(cr) = crumb_row {
+            header_col = header_col.push(cr);
+        }
+        if let Some(job_banner) = self.view_dark_mode_job_banner(p) {
+            header_col = header_col.push(job_banner);
+        }
+        header_col = header_col.push(sub_row);
+
+        let hero_header = container(header_col)
+            .padding([20, pad_x])
+            .width(Length::Fill)
+            .style(canvas_backdrop_style(p));
 
         let highlight_idx = self.active_library_highlight_index();
         let grid_widget = VirtualLibraryGrid {
@@ -359,19 +397,33 @@ impl AetherApp {
                 let entry = &self.library_items[entry_idx];
                 let cover = self.library_covers.peek(&entry.path).cloned();
                 let is_active = highlight_idx == Some(entry_idx);
-                let progress_ratio = match (entry.completed, entry.saved_page, entry.total_pages) {
-                    (true, _, _) => Some(1.0),
-                    (false, Some(pg), Some(tot)) if tot > 0 => {
-                        Some(((pg + 1) as f32 / tot as f32).clamp(0.0, 1.0))
+                let progress_ratio = if entry.kind == LibraryItemKind::SubFolder {
+                    if entry.sub_total > 0 && entry.sub_completed > 0 {
+                        Some((entry.sub_completed as f32 / entry.sub_total as f32).clamp(0.0, 1.0))
+                    } else {
+                        None
                     }
-                    _ => None,
+                } else {
+                    match (entry.completed, entry.saved_page, entry.total_pages) {
+                        (true, _, _) => Some(1.0),
+                        (false, Some(pg), Some(tot)) if tot > 0 => {
+                            Some(((pg + 1) as f32 / tot as f32).clamp(0.0, 1.0))
+                        }
+                        _ => None,
+                    }
                 };
                 let size_str = format_size_short(entry.file_size_bytes);
                 let pages_str = match entry.total_pages {
                     Some(t) if t > 0 => format!("{} pages", t),
                     _ => String::new(),
                 };
-                let meta_line = if entry.completed {
+                let meta_line = if entry.kind == LibraryItemKind::SubFolder {
+                    if entry.sub_total > 0 {
+                        format!("{} items · {}/{} read", entry.sub_total, entry.sub_completed, entry.sub_total)
+                    } else {
+                        "Folder".to_string()
+                    }
+                } else if entry.completed {
                     if !size_str.is_empty() && !pages_str.is_empty() {
                         format!("{} · {} · Read", size_str, pages_str)
                     } else if !pages_str.is_empty() {

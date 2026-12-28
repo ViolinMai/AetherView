@@ -233,13 +233,19 @@ impl LibraryTracker {
     }
 
     pub fn backfill_history_from_roots(&mut self, roots: &[PathBuf]) -> bool {
+        self.backfill_history_from_scope(roots, &[])
+    }
+
+    pub fn backfill_history_from_scope(&mut self, roots: &[PathBuf], works: &[PathBuf]) -> bool {
         let mut to_add: Vec<(PathBuf, PathBuf, usize, usize, bool, u64)> = Vec::new();
         for folder in self.folders.values() {
             if !folder.tracked {
                 continue;
             }
             let dir = Path::new(&folder.folder_path);
-            if !roots.is_empty() && !crate::find_sync::is_under_manga_root(dir, roots) {
+            if (!roots.is_empty() || !works.is_empty())
+                && !crate::find_sync::is_under_root_or_work(dir, roots, works)
+            {
                 continue;
             }
             for (ch_key, ch) in &folder.chapters {
@@ -459,6 +465,14 @@ impl LibraryTracker {
     }
 
     pub fn in_progress_resume_items_in_roots(&self, roots: &[PathBuf]) -> Vec<ResumeSeriesItem> {
+        self.in_progress_resume_items_in_scope(roots, &[])
+    }
+
+    pub fn in_progress_resume_items_in_scope(
+        &self,
+        roots: &[PathBuf],
+        works: &[PathBuf],
+    ) -> Vec<ResumeSeriesItem> {
         let mut out = Vec::new();
         for folder in self.folders.values() {
             if !folder.tracked {
@@ -468,7 +482,9 @@ impl LibraryTracker {
             if !dir.is_dir() {
                 continue;
             }
-            if !roots.is_empty() && !crate::find_sync::is_under_manga_root(dir, roots) {
+            if (!roots.is_empty() || !works.is_empty())
+                && !crate::find_sync::is_under_root_or_work(dir, roots, works)
+            {
                 continue;
             }
             let completed_count = folder.chapters.values().filter(|c| c.completed).count();

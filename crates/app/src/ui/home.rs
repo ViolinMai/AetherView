@@ -4,11 +4,13 @@ use crate::app::messages::{
 use crate::app::AetherApp;
 use crate::icons::{icon, IconKind};
 use crate::theme::{
-    canvas_backdrop_style, floating_item_style, grouped_card_style, hairline_style,
-    icon_button_style, menu_row_style, pill_button_style, pill_toggle_style, sidebar_style,
-    UiPalette,
+    canvas_backdrop_style, card_more_button_style, floating_item_style, grouped_card_style,
+    hairline_style, icon_button_style, menu_row_style, pill_button_style, pill_toggle_style,
+    sidebar_style, transparent_button_style, UiPalette,
 };
 use crate::ui::tip;
+use crate::widgets::hover_card::HoverCard;
+use crate::widgets::transition_slide::TransitionSlide;
 use aether_core::HomeBgFitMode;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::text::Wrapping;
@@ -19,17 +21,97 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 use std::path::{Path, PathBuf};
 
-pub const HOME_SIDEBAR_WIDTH: f32 = 276.0;
+pub const HOME_SIDEBAR_WIDTH: f32 = 296.0;
 
 impl AetherApp {
     fn effective_home_sidebar_width(&self) -> f32 {
         if self.home_sidebar_collapsed {
             0.0
         } else if self.window_width < 920.0 {
-            224.0
+            236.0
         } else {
             HOME_SIDEBAR_WIDTH
         }
+    }
+
+    pub fn view_dark_mode_job_banner(&self, p: UiPalette) -> Option<Element<'_, Message>> {
+        let job = self.dark_mode_job.as_ref()?;
+        let done = job.done_pages.load(std::sync::atomic::Ordering::Relaxed);
+        let total = job.total_pages.load(std::sync::atomic::Ordering::Relaxed);
+        let pct = if total > 0 {
+            ((done as f32 / total as f32) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let fill_p = (pct * 10.0).round() as u16;
+        let rest_p = 1000u16.saturating_sub(fill_p);
+        let label = if total > 0 {
+            format!(
+                "Converting \"{}\" to Dark Mode — {} / {} pages ({:.0}%)",
+                Self::truncate_home_title(&job.title, 28),
+                done,
+                total,
+                pct
+            )
+        } else {
+            format!(
+                "Preparing Dark Mode for \"{}\"...",
+                Self::truncate_home_title(&job.title, 28)
+            )
+        };
+        let bar = container(
+            row![
+                container(horizontal_space())
+                    .width(Length::FillPortion(fill_p.max(1)))
+                    .height(Length::Fixed(5.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.accent)),
+                        border: Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                container(horizontal_space())
+                    .width(Length::FillPortion(rest_p.max(1)))
+                    .height(Length::Fixed(5.0)),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fixed(5.0)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(5.0))
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+            border: Border {
+                radius: 3.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        Some(
+            container(
+                column![
+                    row![
+                        icon(IconKind::Moon, 16.0),
+                        self.txt_med(label).size(13).color(p.text_primary),
+                        horizontal_space(),
+                        button(self.txt_med("Cancel").size(12).color(Color::from_rgb8(255, 105, 97)))
+                            .padding([4, 10])
+                            .style(pill_button_style(p))
+                            .on_press(Message::CancelNovelDarkModeConvert),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                    bar,
+                ]
+                .spacing(7),
+            )
+            .padding([10, 14])
+            .width(Length::Fill)
+            .style(grouped_card_style(p))
+            .into(),
+        )
     }
 
     fn effective_home_pad_x(&self) -> f32 {
@@ -95,6 +177,8 @@ impl AetherApp {
         } else {
             main_content
         };
+        let right_fg: Element<'a, Message> =
+            TransitionSlide::new(right_fg, self.view_slide_x, self.view_slide_y).into();
 
         // Custom right-pane background ONLY in Home views (NEVER in Chapter Grid or Viewer!)
         let right_pane: Element<'a, Message> =
@@ -462,26 +546,26 @@ impl AetherApp {
                 button(
                     row![
                         icon(IconKind::PlusFolder, 16.0),
-                        self.txt_med(if is_novels {
-                            "Add Novel Folder"
-                        } else {
-                            "Add Manga Folder"
-                        })
-                        .size(15)
-                        .color(p.accent),
-                        horizontal_space(),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([10, 12])
-                .style(menu_row_style(p, false))
-                .on_press(if is_novels {
-                    Message::AddNovelRootFolder
+                self.txt_med(if is_novels {
+                    "Add Novel"
                 } else {
-                    Message::AddMangaRootFolder
-                }),
+                    "Add Manga"
+                })
+                .size(16)
+                .color(p.accent),
+                horizontal_space(),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([11, 13])
+        .style(menu_row_style(p, false))
+        .on_press(if is_novels {
+            Message::AddNovelWork
+        } else {
+            Message::AddMangaWork
+        }),
             );
 
             lib_section = lib_section.push(
@@ -680,10 +764,15 @@ impl AetherApp {
             HomeTab::History => self.view_home_history(p),
         };
 
-        column![top_bar_strip, body]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        let mut main_col = column![top_bar_strip].width(Length::Fill).height(Length::Fill);
+        if let Some(job_banner) = self.view_dark_mode_job_banner(p) {
+            main_col = main_col.push(
+                container(job_banner)
+                    .padding([0, pad_x])
+                    .width(Length::Fill),
+            );
+        }
+        main_col.push(body).into()
     }
 
     fn fixed_cover_placeholder(
@@ -714,26 +803,28 @@ impl AetherApp {
         let is_novels = self.library_section == LibrarySection::Novels;
         let now_secs = aether_core::tracking::current_unix_secs();
         let roots = self.active_section_roots();
-        let resume_items = if roots.is_empty() {
+        let works = self.active_section_works();
+        let resume_items = if roots.is_empty() && works.is_empty() {
             Vec::new()
         } else {
-            self.tracker.in_progress_resume_items_in_roots(&roots)
+            self.tracker
+                .in_progress_resume_items_in_scope(&roots, &works)
         };
 
         let pad_x = self.effective_home_pad_x() as u16;
         let avail_w = self.effective_home_avail_w();
-        let card_gap: f32 = 20.0;
-        let h_cols = ((avail_w + card_gap) / 380.0).floor().max(1.0) as usize;
+        let card_gap: f32 = 22.0;
+        let h_cols = ((avail_w + card_gap) / 420.0).floor().max(1.0) as usize;
         let h_card_w = ((avail_w - card_gap * (h_cols.saturating_sub(1) as f32)) / h_cols as f32)
-            .clamp(240.0, 420.0)
+            .clamp(280.0, 470.0)
             .min(avail_w);
 
         let mut content = Column::new()
-            .spacing(34)
+            .spacing(36)
             .padding([0, pad_x])
             .width(Length::Fill);
 
-        content = content.push(self.txt_bold("Reading Now").size(38).color(p.text_primary));
+        content = content.push(self.txt_bold("Reading Now").size(42).color(p.text_primary));
 
         // 1. Pick Up Where You Left Off
         if !resume_items.is_empty() {
@@ -759,8 +850,8 @@ impl AetherApp {
 
                     let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                         iced_image(handle.clone())
-                            .width(Length::Fixed(96.0))
-                            .height(Length::Fixed(138.0))
+                            .width(Length::Fixed(110.0))
+                            .height(Length::Fixed(158.0))
                             .content_fit(ContentFit::Fill)
                             .into()
                     } else {
@@ -771,9 +862,9 @@ impl AetherApp {
                             } else {
                                 IconKind::Book
                             },
-                            96.0,
-                            138.0,
-                            11.0,
+                            110.0,
+                            158.0,
+                            12.0,
                         )
                     };
 
@@ -812,10 +903,16 @@ impl AetherApp {
                         ..Default::default()
                     });
 
+                    let hover_bg = if p.is_light {
+                        Color::from_rgba(0.0, 0.0, 0.0, 0.055)
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.068)
+                    };
+
                     let more_btn = tip(
                         button(icon(IconKind::MoreHorizontal, 18.0))
-                            .padding([6, 6])
-                            .style(icon_button_style(p))
+                            .padding([8, 8])
+                            .style(card_more_button_style(p))
                             .on_press(Message::OpenHomeChapterContextMenu {
                                 folder_path: PathBuf::from(&item.folder_path),
                                 chapter_path: item.chapter_path.clone(),
@@ -827,44 +924,55 @@ impl AetherApp {
                     );
 
                     r = r.push(
-                        row![
-                            button(
+                        HoverCard::new(
+                            container(
                                 row![
-                                    thumb,
-                                    column![
-                                        self.txt_bold(Self::truncate_home_title(
-                                            &item.chapter_title,
-                                            20
-                                        ))
-                                        .size(17)
-                                        .color(p.text_primary)
-                                        .wrapping(Wrapping::None),
-                                        self.txt(Self::truncate_home_title(&item.folder_name, 22))
-                                            .size(15)
-                                            .color(p.text_muted)
-                                            .wrapping(Wrapping::None),
-                                        self.txt(when).size(13).color(p.text_muted),
-                                        self.txt_med(pct_label).size(14).color(p.accent),
-                                        prog_bar,
-                                    ]
-                                    .spacing(5)
+                                    button(
+                                        row![
+                                            thumb,
+                                            column![
+                                                self.txt_bold(Self::truncate_home_title(
+                                                    &item.chapter_title,
+                                                    20
+                                                ))
+                                                .size(17)
+                                                .color(p.text_primary)
+                                                .wrapping(Wrapping::None),
+                                                self.txt(Self::truncate_home_title(
+                                                    &item.folder_name,
+                                                    22
+                                                ))
+                                                .size(15)
+                                                .color(p.text_muted)
+                                                .wrapping(Wrapping::None),
+                                                self.txt(when).size(13).color(p.text_muted),
+                                                self.txt_med(pct_label).size(14).color(p.accent),
+                                                prog_bar,
+                                            ]
+                                            .spacing(5)
+                                            .width(Length::Fill)
+                                            .align_x(Alignment::Start),
+                                        ]
+                                        .spacing(16)
+                                        .align_y(Alignment::Center),
+                                    )
                                     .width(Length::Fill)
-                                    .align_x(Alignment::Start),
+                                    .padding(0)
+                                    .style(transparent_button_style(p))
+                                    .on_press(Message::OpenChapterDirect {
+                                        folder_path: PathBuf::from(&item.folder_path),
+                                        chapter_path: item.chapter_path.clone(),
+                                    }),
+                                    more_btn,
                                 ]
-                                .spacing(16)
+                                .spacing(6)
                                 .align_y(Alignment::Center),
                             )
-                            .width(Length::Fill)
-                            .padding(6)
-                            .style(floating_item_style(p))
-                            .on_press(Message::OpenChapterDirect {
-                                folder_path: PathBuf::from(&item.folder_path),
-                                chapter_path: item.chapter_path.clone(),
-                            }),
-                            more_btn,
-                        ]
-                        .width(Length::Fixed(h_card_w))
-                        .align_y(Alignment::Center),
+                            .padding(8)
+                            .width(Length::Fixed(h_card_w)),
+                            hover_bg,
+                            14.0,
+                        ),
                     );
                 }
                 rows = rows.push(r);
@@ -898,10 +1006,16 @@ impl AetherApp {
                         self.fixed_cover_placeholder(p, IconKind::Play, 96.0, 138.0, 11.0)
                     };
 
+                    let hover_bg = if p.is_light {
+                        Color::from_rgba(0.0, 0.0, 0.0, 0.055)
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.068)
+                    };
+
                     let more_btn = tip(
                         button(icon(IconKind::MoreHorizontal, 18.0))
-                            .padding([6, 6])
-                            .style(icon_button_style(p))
+                            .padding([8, 8])
+                            .style(card_more_button_style(p))
                             .on_press(Message::OpenHomeChapterContextMenu {
                                 folder_path: item.folder_path.clone(),
                                 chapter_path: item.chapter_path.clone(),
@@ -913,55 +1027,69 @@ impl AetherApp {
                     );
 
                     r = r.push(
-                        row![
-                            button(
+                        HoverCard::new(
+                            container(
                                 row![
-                                    thumb,
-                                    column![
-                                        self.txt_bold(Self::truncate_home_title(
-                                            &item.chapter_title,
-                                            20
-                                        ))
-                                        .size(17)
-                                        .color(p.text_primary)
-                                        .wrapping(Wrapping::None),
-                                        self.txt(Self::truncate_home_title(&item.folder_name, 22))
-                                            .size(15)
-                                            .color(p.text_muted)
-                                            .wrapping(Wrapping::None),
-                                        self.txt(format!(
-                                            "After {}",
-                                            Self::truncate_home_title(&item.last_finished_title, 18)
-                                        ))
-                                        .size(13)
-                                        .color(p.text_muted)
-                                        .wrapping(Wrapping::None),
-                                        self.txt_med(if is_novels {
-                                            "Next Volume"
-                                        } else {
-                                            "Next Chapter"
-                                        })
-                                        .size(14)
-                                        .color(p.accent),
-                                    ]
-                                    .spacing(5)
+                                    button(
+                                        row![
+                                            thumb,
+                                            column![
+                                                self.txt_bold(Self::truncate_home_title(
+                                                    &item.chapter_title,
+                                                    20
+                                                ))
+                                                .size(17)
+                                                .color(p.text_primary)
+                                                .wrapping(Wrapping::None),
+                                                self.txt(Self::truncate_home_title(
+                                                    &item.folder_name,
+                                                    22
+                                                ))
+                                                .size(15)
+                                                .color(p.text_muted)
+                                                .wrapping(Wrapping::None),
+                                                self.txt(format!(
+                                                    "After {}",
+                                                    Self::truncate_home_title(
+                                                        &item.last_finished_title,
+                                                        18
+                                                    )
+                                                ))
+                                                .size(13)
+                                                .color(p.text_muted)
+                                                .wrapping(Wrapping::None),
+                                                self.txt_med(if is_novels {
+                                                    "Next Volume"
+                                                } else {
+                                                    "Next Chapter"
+                                                })
+                                                .size(14)
+                                                .color(p.accent),
+                                            ]
+                                            .spacing(5)
+                                            .width(Length::Fill)
+                                            .align_x(Alignment::Start),
+                                        ]
+                                        .spacing(16)
+                                        .align_y(Alignment::Center),
+                                    )
                                     .width(Length::Fill)
-                                    .align_x(Alignment::Start),
+                                    .padding(0)
+                                    .style(transparent_button_style(p))
+                                    .on_press(Message::OpenChapterDirect {
+                                        folder_path: item.folder_path.clone(),
+                                        chapter_path: item.chapter_path.clone(),
+                                    }),
+                                    more_btn,
                                 ]
-                                .spacing(16)
+                                .spacing(6)
                                 .align_y(Alignment::Center),
                             )
-                            .width(Length::Fill)
-                            .padding(6)
-                            .style(floating_item_style(p))
-                            .on_press(Message::OpenChapterDirect {
-                                folder_path: item.folder_path.clone(),
-                                chapter_path: item.chapter_path.clone(),
-                            }),
-                            more_btn,
-                        ]
-                        .width(Length::Fixed(h_card_w))
-                        .align_y(Alignment::Center),
+                            .padding(8)
+                            .width(Length::Fixed(h_card_w)),
+                            hover_bg,
+                            14.0,
+                        ),
                     );
                 }
                 rows = rows.push(r);
@@ -989,8 +1117,8 @@ impl AetherApp {
                     );
                     let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                         iced_image(handle.clone())
-                            .width(Length::Fixed(96.0))
-                            .height(Length::Fixed(138.0))
+                            .width(Length::Fixed(110.0))
+                            .height(Length::Fixed(158.0))
                             .content_fit(ContentFit::Fill)
                             .into()
                     } else {
@@ -1001,16 +1129,22 @@ impl AetherApp {
                             } else {
                                 IconKind::Book
                             },
-                            96.0,
-                            138.0,
-                            11.0,
+                            110.0,
+                            158.0,
+                            12.0,
                         )
+                    };
+
+                    let hover_bg = if p.is_light {
+                        Color::from_rgba(0.0, 0.0, 0.0, 0.055)
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.068)
                     };
 
                     let more_btn = tip(
                         button(icon(IconKind::MoreHorizontal, 18.0))
-                            .padding([6, 6])
-                            .style(icon_button_style(p))
+                            .padding([8, 8])
+                            .style(card_more_button_style(p))
                             .on_press(Message::OpenSeriesContextMenu {
                                 folder_path: nb.folder_path.clone(),
                             }),
@@ -1019,51 +1153,67 @@ impl AetherApp {
                     );
 
                     r = r.push(
-                        row![
-                            button(
+                        HoverCard::new(
+                            container(
                                 row![
-                                    thumb,
-                                    column![
-                                        container(
-                                            self.txt_bold(&nb.badge).size(11).color(p.accent_text),
-                                        )
-                                        .padding([3, 8])
-                                        .style(move |_| container::Style {
-                                            background: Some(Background::Color(p.accent)),
-                                            border: Border {
-                                                radius: 6.0.into(),
-                                                ..Default::default()
-                                            },
-                                            ..Default::default()
-                                        }),
-                                        self.txt_bold(Self::truncate_home_title(&nb.headline, 20))
-                                            .size(17)
-                                            .color(p.text_primary)
-                                            .wrapping(Wrapping::None),
-                                        self.txt(Self::truncate_home_title(&nb.folder_name, 22))
-                                            .size(15)
-                                            .color(p.text_muted)
-                                            .wrapping(Wrapping::None),
-                                        self.txt(when).size(13).color(p.text_muted),
-                                    ]
-                                    .spacing(5)
+                                    button(
+                                        row![
+                                            thumb,
+                                            column![
+                                                container(
+                                                    self.txt_bold(&nb.badge)
+                                                        .size(11)
+                                                        .color(p.accent_text),
+                                                )
+                                                .padding([3, 8])
+                                                .style(move |_| container::Style {
+                                                    background: Some(Background::Color(p.accent)),
+                                                    border: Border {
+                                                        radius: 6.0.into(),
+                                                        ..Default::default()
+                                                    },
+                                                    ..Default::default()
+                                                }),
+                                                self.txt_bold(Self::truncate_home_title(
+                                                    &nb.headline,
+                                                    20
+                                                ))
+                                                .size(17)
+                                                .color(p.text_primary)
+                                                .wrapping(Wrapping::None),
+                                                self.txt(Self::truncate_home_title(
+                                                    &nb.folder_name,
+                                                    22
+                                                ))
+                                                .size(15)
+                                                .color(p.text_muted)
+                                                .wrapping(Wrapping::None),
+                                                self.txt(when).size(13).color(p.text_muted),
+                                            ]
+                                            .spacing(5)
+                                            .width(Length::Fill)
+                                            .align_x(Alignment::Start),
+                                        ]
+                                        .spacing(16)
+                                        .align_y(Alignment::Center),
+                                    )
                                     .width(Length::Fill)
-                                    .align_x(Alignment::Start),
+                                    .padding(0)
+                                    .style(transparent_button_style(p))
+                                    .on_press(Message::OpenTrackedSeries {
+                                        folder_path: nb.folder_path.clone(),
+                                        resume_directly: false,
+                                    }),
+                                    more_btn,
                                 ]
-                                .spacing(16)
+                                .spacing(6)
                                 .align_y(Alignment::Center),
                             )
-                            .width(Length::Fill)
-                            .padding(6)
-                            .style(floating_item_style(p))
-                            .on_press(Message::OpenTrackedSeries {
-                                folder_path: nb.folder_path.clone(),
-                                resume_directly: false,
-                            }),
-                            more_btn,
-                        ]
-                        .width(Length::Fixed(h_card_w))
-                        .align_y(Alignment::Center),
+                            .padding(8)
+                            .width(Length::Fixed(h_card_w)),
+                            hover_bg,
+                            14.0,
+                        ),
                     );
                 }
                 rows = rows.push(r);
@@ -1211,46 +1361,58 @@ impl AetherApp {
                     self.fixed_cover_placeholder(p, IconKind::Book, 62.0, 88.0, 9.0)
                 };
                 let folder = fp.parent().map(PathBuf::from).unwrap_or_default();
-                ch_col = ch_col.push(
-                    row![
-                        button(
-                            row![
-                                thumb,
-                                column![
-                                    self.txt_bold(Self::truncate_home_title(&title, 42))
-                                        .size(16)
-                                        .color(p.text_primary)
-                                        .wrapping(Wrapping::None),
-                                    self.txt(format!("{} · {}", series_name, badge))
-                                        .size(14)
-                                        .color(p.text_muted)
-                                        .wrapping(Wrapping::None),
+                let hover_bg = if p.is_light {
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.055)
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.068)
+                };
+                ch_col = ch_col.push(HoverCard::new(
+                    container(
+                        row![
+                            button(
+                                row![
+                                    thumb,
+                                    column![
+                                        self.txt_bold(Self::truncate_home_title(&title, 42))
+                                            .size(16)
+                                            .color(p.text_primary)
+                                            .wrapping(Wrapping::None),
+                                        self.txt(format!("{} · {}", series_name, badge))
+                                            .size(14)
+                                            .color(p.text_muted)
+                                            .wrapping(Wrapping::None),
+                                    ]
+                                    .spacing(4)
+                                    .width(Length::Fill),
                                 ]
-                                .spacing(4)
-                                .width(Length::Fill),
-                            ]
-                            .spacing(16)
-                            .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding(8)
-                        .style(floating_item_style(p))
-                        .on_press(Message::OpenChapterDirect {
-                            folder_path: folder.clone(),
-                            chapter_path: fp.clone(),
-                        }),
-                        button(icon(IconKind::MoreHorizontal, 18.0))
-                            .padding([8, 10])
-                            .style(icon_button_style(p))
-                            .on_press(Message::OpenHomeChapterContextMenu {
-                                folder_path: folder,
+                                .spacing(16)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding(0)
+                            .style(transparent_button_style(p))
+                            .on_press(Message::OpenChapterDirect {
+                                folder_path: folder.clone(),
                                 chapter_path: fp.clone(),
-                                title,
-                                completed: false,
                             }),
-                    ]
-                    .align_y(Alignment::Center),
-                );
+                            button(icon(IconKind::MoreHorizontal, 18.0))
+                                .padding([8, 10])
+                                .style(card_more_button_style(p))
+                                .on_press(Message::OpenHomeChapterContextMenu {
+                                    folder_path: folder,
+                                    chapter_path: fp.clone(),
+                                    title,
+                                    completed: false,
+                                }),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(8)
+                    .width(Length::Fill),
+                    hover_bg,
+                    12.0,
+                ));
             }
             content = content.push(
                 column![
@@ -1395,17 +1557,19 @@ impl AetherApp {
                 button(
                     row![
                         icon(IconKind::PlusFolder, 16.0),
-                        self.txt_med("Add Folder").size(14).color(p.accent),
+                        self.txt_med(if is_novels { "Add Novel" } else { "Add Manga" })
+                            .size(15)
+                            .color(p.accent),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
                 )
-                .padding([9, 15])
+                .padding([10, 16])
                 .style(pill_button_style(p))
                 .on_press(if is_novels {
-                    Message::AddNovelRootFolder
+                    Message::AddNovelWork
                 } else {
-                    Message::AddMangaRootFolder
+                    Message::AddMangaWork
                 }),
             ]
             .spacing(12)
@@ -1634,10 +1798,10 @@ impl AetherApp {
         works: &[MangaWorkSummary],
         avail_w: f32,
     ) -> Element<'a, Message> {
-        let gap: f32 = if self.window_width < 820.0 { 14.0 } else { 22.0 };
-        let min_item_w: f32 = if self.window_width < 700.0 { 144.0 } else { 200.0 };
-        let max_item_w: f32 = 278.0;
-        let max_cols: f32 = if avail_w > 1700.0 { 6.0 } else { 5.0 };
+        let gap: f32 = if self.window_width < 820.0 { 16.0 } else { 24.0 };
+        let min_item_w: f32 = if self.window_width < 700.0 { 150.0 } else { 245.0 };
+        let max_item_w: f32 = 345.0;
+        let max_cols: f32 = if avail_w > 1850.0 { 5.0 } else { 4.0 };
 
         let cols = ((avail_w + gap) / (min_item_w + gap))
             .floor()
@@ -1680,10 +1844,16 @@ impl AetherApp {
                     work.root_label.clone()
                 };
 
+                let hover_bg = if p.is_light {
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.055)
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.068)
+                };
+
                 let more_btn = tip(
                     button(icon(IconKind::MoreHorizontal, 18.0))
-                        .padding([3, 6])
-                        .style(icon_button_style(p))
+                        .padding([4, 7])
+                        .style(card_more_button_style(p))
                         .on_press(Message::OpenSeriesContextMenu {
                             folder_path: work.folder_path.clone(),
                         }),
@@ -1691,41 +1861,45 @@ impl AetherApp {
                     iced::widget::tooltip::Position::Top,
                 );
 
-                let card = container(
-                    column![
-                        button(
-                            column![
-                                poster,
-                                self.txt_bold(Self::truncate_home_title(&work.display_name, 19))
-                                    .size(16)
-                                    .color(p.text_primary)
+                let card = HoverCard::new(
+                    container(
+                        column![
+                            button(
+                                column![
+                                    poster,
+                                    self.txt_bold(Self::truncate_home_title(&work.display_name, 22))
+                                        .size(18)
+                                        .color(p.text_primary)
+                                        .wrapping(Wrapping::None),
+                                ]
+                                .spacing(9)
+                                .width(Length::Fixed(cover_w)),
+                            )
+                            .padding(0)
+                            .style(transparent_button_style(p))
+                            .on_press(Message::OpenTrackedSeries {
+                                folder_path: work.folder_path.clone(),
+                                resume_directly: false,
+                            }),
+                            row![
+                                self.txt(meta_label)
+                                    .size(14)
+                                    .color(p.text_muted)
                                     .wrapping(Wrapping::None),
+                                horizontal_space(),
+                                more_btn,
                             ]
-                            .spacing(8)
-                            .width(Length::Fixed(cover_w)),
-                        )
-                        .padding(0)
-                        .style(floating_item_style(p))
-                        .on_press(Message::OpenTrackedSeries {
-                            folder_path: work.folder_path.clone(),
-                            resume_directly: false,
-                        }),
-                        row![
-                            self.txt(meta_label)
-                                .size(13)
-                                .color(p.text_muted)
-                                .wrapping(Wrapping::None),
-                            horizontal_space(),
-                            more_btn,
+                            .width(Length::Fixed(cover_w))
+                            .align_y(Alignment::Center),
                         ]
-                        .width(Length::Fixed(cover_w))
-                        .align_y(Alignment::Center),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fixed(cover_w)),
-                )
-                .width(Length::Fixed(item_w))
-                .padding(6);
+                        .spacing(2)
+                        .width(Length::Fixed(cover_w)),
+                    )
+                    .width(Length::Fixed(item_w))
+                    .padding(6),
+                    hover_bg,
+                    14.0,
+                );
 
                 r = r.push(card);
             }
@@ -1765,23 +1939,23 @@ impl AetherApp {
                     button(
                         row![
                             icon(IconKind::PlusFolder, 16.0),
-                            self.txt_semi(if is_novels {
-                                "Add Novel Folder"
-                            } else {
-                                "Add Manga Folder"
-                            })
-                            .size(14)
-                            .color(p.accent),
+                        self.txt_semi(if is_novels {
+                            "Add Novel"
+                        } else {
+                            "Add Manga"
+                        })
+                        .size(15)
+                        .color(p.accent),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .padding([11, 20])
+                    .padding([12, 22])
                     .style(pill_button_style(p))
                     .on_press(if is_novels {
-                        Message::AddNovelRootFolder
+                        Message::AddNovelWork
                     } else {
-                        Message::AddMangaRootFolder
+                        Message::AddMangaWork
                     }),
                     button(
                         row![icon(IconKind::OpenFile, 16.0), self.txt("Open File").size(14)]

@@ -7,8 +7,8 @@ use crate::theme::HEADER_HEIGHT;
 use crate::widgets::library_grid::LibraryGridMetrics;
 use aether_archive::CbzDocument;
 use aether_core::{
-    extract_chapter_badge, is_under_manga_root, load_find_manga_config,
-    merge_find_progress_into_tracker, natural_cmp, smart_chapter_cmp,
+    extract_chapter_badge, is_under_root_or_work, load_find_manga_config,
+    merge_find_progress_into_tracker_with_works, natural_cmp, smart_chapter_cmp,
     sync_chapter_progress_to_find, AppConfig, AppMode, LibraryTracker,
 };
 use aether_image::{FormatRegistry, ImageCacheSystem, ImageEngine};
@@ -43,11 +43,18 @@ pub fn scan_library_entries(
             continue;
         }
 
-        let (kind, title) = if path.is_dir() {
-            if !folder_contains_supported_image(&path) {
+        let (kind, title, sub_completed, sub_total) = if path.is_dir() {
+            let has_direct_imgs = folder_contains_supported_image(&path);
+            let has_direct_docs = folder_contains_manga_entries(&path);
+            let has_nested_dirs = folder_has_readable_subdirs(&path, 3);
+            if has_direct_imgs && !has_direct_docs && !has_nested_dirs {
+                (LibraryItemKind::ImageFolder, file_name, 0, 0)
+            } else if has_direct_docs || has_nested_dirs || has_direct_imgs {
+                let (sc, st, _, _) = recursive_folder_stats(&path, tracker, 4);
+                (LibraryItemKind::SubFolder, file_name, sc, st)
+            } else {
                 continue;
             }
-            (LibraryItemKind::ImageFolder, file_name)
         } else if path.is_file() {
             let ext = path
                 .extension()
@@ -59,13 +66,13 @@ pub fn scan_library_entries(
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or(file_name);
-                (LibraryItemKind::Cbz, stem)
+                (LibraryItemKind::Cbz, stem, 0, 0)
             } else if ext == "pdf" {
                 let stem = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or(file_name);
-                (LibraryItemKind::Pdf, stem)
+                (LibraryItemKind::Pdf, stem, 0, 0)
             } else {
                 continue;
             }
@@ -95,13 +102,19 @@ pub fn scan_library_entries(
             .unwrap_or(0);
         let now_secs = aether_core::tracking::current_unix_secs();
         let ch_key = LibraryTracker::chapter_key(&path);
-        let ch_prog = tracked_folder.and_then(|f| f.chapters.get(&ch_key));
-        let saved_page = ch_prog
-            .map(|c| c.page)
-            .or_else(|| config.get_bookmark(&path));
-        let total_pages = ch_prog.and_then(|c| (c.total_pages > 0).then_some(c.total_pages));
-        let completed = ch_prog.map(|c| c.completed).unwrap_or(false);
-        let is_new = !completed && newest_ts > 0 && now_secs.saturating_sub(newest_ts) <= 7 * 86_400;
+        let (saved_page, total_pages, completed, is_new) = if kind == LibraryItemKind::SubFolder {
+            let done = sub_total > 0 && sub_completed >= sub_total;
+            (None, None, done, false)
+        } else {
+            let ch_prog = tracked_folder.and_then(|f| f.chapters.get(&ch_key));
+            let sp = ch_prog
+                .map(|c| c.page)
+                .or_else(|| config.get_bookmark(&path));
+            let tp = ch_prog.and_then(|c| (c.total_pages > 0).then_some(c.total_pages));
+            let done = ch_prog.map(|c| c.completed).unwrap_or(false);
+            let fresh = !done && newest_ts > 0 && now_secs.saturating_sub(newest_ts) <= 7 * 86_400;
+            (sp, tp, done, fresh)
+        };
 
         entries.push(LibraryEntry {
             chapter_key: ch_key,
@@ -115,6 +128,8 @@ pub fn scan_library_entries(
             completed,
             is_new,
             is_favorite: false,
+            sub_completed,
+            sub_total,
         });
     }
 
@@ -153,6 +168,212 @@ fn folder_contains_manga_entries(dir: &Path) -> bool {
             false
         }
     })
+}
+
+fn folder_has_readable_subdirs(dir: &Path, max_depth: usize) -> bool {
+    if max_depth == 0 {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    rd.filter_map(Result::ok).any(|e| {
+        let p = e.path();
+        if !p.is_dir() {
+            return false;
+        }
+        if e.file_name().to_string_lossy().starts_with('.') {
+            return false;
+        }
+        folder_has_readable_content(&p, max_depth - 1)
+    })
+}
+
+/// Returns true if `dir` directly or recursively (within `max_depth`) contains PDF/CBZ files
+/// or supported image folders.
+pub fn folder_has_readable_content(dir: &Path, max_depth: usize) -> bool {
+    if folder_contains_manga_entries(dir) || folder_contains_supported_image(dir) {
+        return true;
+    }
+    if max_depth == 0 {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    rd.filter_map(Result::ok).any(|e| {
+        let p = e.path();
+        if !p.is_dir() {
+            return false;
+        }
+        if e.file_name().to_string_lossy().starts_with('.') {
+            return false;
+        }
+        folder_has_readable_content(&p, max_depth - 1)
+    })
+}
+
+/// Recursively collects `(completed_count, total_count, max_updated_at, has_in_progress)`
+/// across nested folders (e.g., `Classroom of the Elite/السنة 1/...`).
+pub fn recursive_folder_stats(
+    dir: &Path,
+    tracker: &LibraryTracker,
+    max_depth: usize,
+) -> (usize, usize, u64, bool) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0, 0, false);
+    };
+    let tf = tracker.get_folder(dir);
+    let mut completed = 0usize;
+    let mut total = 0usize;
+    let mut updated_at = tf.map(|f| f.updated_at).unwrap_or(0);
+    let mut in_progress = false;
+
+    for e in rd.filter_map(Result::ok) {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if p.is_file() {
+            let is_doc = matches!(
+                p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .as_deref(),
+                Some("cbz") | Some("pdf")
+            );
+            if !is_doc {
+                continue;
+            }
+            total += 1;
+            let ch_key = LibraryTracker::chapter_key(&p);
+            if let Some(ch) = tf.and_then(|f| f.chapters.get(&ch_key)) {
+                if ch.completed {
+                    completed += 1;
+                } else if ch.page > 0 || ch.total_pages > 0 {
+                    in_progress = true;
+                }
+                if ch.updated_at > updated_at {
+                    updated_at = ch.updated_at;
+                }
+            }
+        } else if p.is_dir() && max_depth > 0 {
+            let has_imgs = folder_contains_supported_image(&p);
+            let has_docs = folder_contains_manga_entries(&p);
+            let has_sub = folder_has_readable_subdirs(&p, max_depth.saturating_sub(1));
+            if has_imgs && !has_docs && !has_sub {
+                total += 1;
+                let ch_key = LibraryTracker::chapter_key(&p);
+                if let Some(ch) = tf.and_then(|f| f.chapters.get(&ch_key)) {
+                    if ch.completed {
+                        completed += 1;
+                    } else if ch.page > 0 || ch.total_pages > 0 {
+                        in_progress = true;
+                    }
+                    if ch.updated_at > updated_at {
+                        updated_at = ch.updated_at;
+                    }
+                }
+            } else {
+                let (sc, st, su, sip) = recursive_folder_stats(&p, tracker, max_depth - 1);
+                completed += sc;
+                total += st;
+                if su > updated_at {
+                    updated_at = su;
+                }
+                if sip {
+                    in_progress = true;
+                }
+            }
+        }
+    }
+    (completed, total, updated_at, in_progress)
+}
+
+/// Naturally walks nested folders to find the very first readable PDF/CBZ/ImageFolder for covers.
+pub fn find_first_readable_entry_recursive(
+    dir: &Path,
+    max_depth: usize,
+) -> Option<(PathBuf, LibraryItemKind)> {
+    let rd = fs::read_dir(dir).ok()?;
+    let mut children: Vec<(String, PathBuf)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                return None;
+            }
+            Some((name, e.path()))
+        })
+        .collect();
+    children.sort_by(|a, b| smart_chapter_cmp(&a.0, &b.0));
+
+    for (_, p) in &children {
+        if p.is_file() {
+            if let Some(kind) = library_item_kind_for_path(p) {
+                return Some((p.clone(), kind));
+            }
+        }
+    }
+    if max_depth == 0 {
+        return None;
+    }
+    for (_, p) in &children {
+        if p.is_dir() {
+            let has_imgs = folder_contains_supported_image(p);
+            let has_docs = folder_contains_manga_entries(p);
+            let has_sub = folder_has_readable_subdirs(p, max_depth - 1);
+            if has_imgs && !has_docs && !has_sub {
+                return Some((p.clone(), LibraryItemKind::ImageFolder));
+            }
+            if let Some(found) = find_first_readable_entry_recursive(p, max_depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Recursively collects readable files inside `dir` in smart natural order.
+pub fn collect_recursive_readable_files(dir: &Path, max_depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<(String, PathBuf)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                return None;
+            }
+            Some((name, e.path()))
+        })
+        .collect();
+    children.sort_by(|a, b| smart_chapter_cmp(&a.0, &b.0));
+
+    for (_, p) in children {
+        if p.is_file() {
+            if matches!(
+                p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .as_deref(),
+                Some("cbz") | Some("pdf")
+            ) {
+                out.push(p);
+            }
+        } else if p.is_dir() && max_depth > 0 {
+            let has_imgs = folder_contains_supported_image(&p);
+            let has_docs = folder_contains_manga_entries(&p);
+            let has_sub = folder_has_readable_subdirs(&p, max_depth - 1);
+            if has_imgs && !has_docs && !has_sub {
+                out.push(p);
+            } else {
+                collect_recursive_readable_files(&p, max_depth - 1, out);
+            }
+        }
+    }
 }
 
 fn first_image_in_folder(dir: &Path) -> Option<PathBuf> {
@@ -228,6 +449,27 @@ pub fn decode_library_cover_cached(
                 .cache
                 .store_disk_thumbnail(&key, COVER_THUMB_W, w, h, &rgba);
             Some((w, h, rgba))
+        }
+        LibraryItemKind::SubFolder => {
+            if let Some(poster) = local_poster_image_in_folder(path) {
+                let key = ImageCacheSystem::compute_file_key(&poster);
+                if let Some(hit) = engine.cache.get_or_load_disk_thumbnail(&key, COVER_THUMB_W) {
+                    return Some(hit);
+                }
+                if let Ok(dyn_img) = image::open(&poster) {
+                    let thumb = dyn_img
+                        .resize(COVER_THUMB_W, COVER_THUMB_W * 2, image::imageops::FilterType::Triangle)
+                        .to_rgba8();
+                    let (w, h) = thumb.dimensions();
+                    let rgba = Bytes::from(thumb.into_raw());
+                    engine
+                        .cache
+                        .store_disk_thumbnail(&key, COVER_THUMB_W, w, h, &rgba);
+                    return Some((w, h, rgba));
+                }
+            }
+            let (first_path, first_kind) = find_first_readable_entry_recursive(path, 4)?;
+            decode_library_cover_cached(&first_path, first_kind, engine)
         }
         LibraryItemKind::ImageFolder => {
             let first = first_image_in_folder(path)?;
@@ -320,8 +562,15 @@ pub fn decode_manga_poster_cached(
         }
     }
 
-    let first_chapter = entries.first()?;
-    decode_library_cover_cached(&first_chapter.path, first_chapter.kind, engine)
+    if let Some(first_chapter) = entries.first() {
+        if let Some(res) =
+            decode_library_cover_cached(&first_chapter.path, first_chapter.kind, engine)
+        {
+            return Some(res);
+        }
+    }
+    let (first_path, first_kind) = find_first_readable_entry_recursive(work_dir, 4)?;
+    decode_library_cover_cached(&first_path, first_kind, engine)
 }
 
 impl AetherApp {
@@ -342,8 +591,34 @@ impl AetherApp {
 
     pub fn all_novel_roots(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        for r in &self.config.novel_root_folders {
+        for r in self
+            .find_novel_roots
+            .iter()
+            .chain(self.config.novel_root_folders.iter())
+        {
             let canon = fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+            if canon.is_dir() && !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+        out
+    }
+
+    pub fn all_manga_works(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for w in &self.config.manga_work_folders {
+            let canon = fs::canonicalize(w).unwrap_or_else(|_| w.clone());
+            if canon.is_dir() && !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+        out
+    }
+
+    pub fn all_novel_works(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for w in &self.config.novel_work_folders {
+            let canon = fs::canonicalize(w).unwrap_or_else(|_| w.clone());
             if canon.is_dir() && !out.contains(&canon) {
                 out.push(canon);
             }
@@ -358,6 +633,13 @@ impl AetherApp {
         }
     }
 
+    pub fn active_section_works(&self) -> Vec<PathBuf> {
+        match self.library_section {
+            LibrarySection::Manga => self.all_manga_works(),
+            LibrarySection::Novels => self.all_novel_works(),
+        }
+    }
+
     pub fn all_tracked_roots(&self) -> Vec<PathBuf> {
         let mut out = self.all_manga_roots();
         for r in self.all_novel_roots() {
@@ -368,25 +650,56 @@ impl AetherApp {
         out
     }
 
+    pub fn all_tracked_works(&self) -> Vec<PathBuf> {
+        let mut out = self.all_manga_works();
+        for w in self.all_novel_works() {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
+        out
+    }
+
     pub fn is_path_under_novel_roots(&self, dir: &Path) -> bool {
+        let check = if dir.is_file() {
+            dir.parent().unwrap_or(dir)
+        } else {
+            dir
+        };
         let roots = self.all_novel_roots();
-        is_under_manga_root(dir, &roots)
+        let works = self.all_novel_works();
+        is_under_root_or_work(check, &roots, &works)
     }
 
     pub fn is_path_under_manga_roots(&self, dir: &Path) -> bool {
+        let check = if dir.is_file() {
+            dir.parent().unwrap_or(dir)
+        } else {
+            dir
+        };
         let roots = self.all_tracked_roots();
-        is_under_manga_root(dir, &roots)
+        let works = self.all_tracked_works();
+        is_under_root_or_work(check, &roots, &works)
+    }
+
+    pub fn is_active_file_in_tracked_library(&self) -> bool {
+        let Some(root) = self.library_root.as_deref() else {
+            return false;
+        };
+        self.is_path_under_manga_roots(root) && self.tracker.is_folder_tracked(root)
     }
 
     pub fn reload_find_sync_and_catalog(&mut self) {
         let find_cfg = load_find_manga_config();
         self.find_manga_roots = find_cfg.manga_roots;
+        self.find_novel_roots = find_cfg.novel_roots;
         self.find_custom_posters = find_cfg.custom_posters;
         let (favs, hid) = aether_core::load_find_favorites_and_hidden();
         self.find_favorites = favs;
         self.find_hidden = hid;
         let roots = self.all_tracked_roots();
-        if merge_find_progress_into_tracker(&mut self.tracker, &roots) {
+        let works = self.all_tracked_works();
+        if merge_find_progress_into_tracker_with_works(&mut self.tracker, &roots, &works) {
             let _ = self.tracker.save();
         }
         self.refresh_home_catalog();
@@ -396,8 +709,9 @@ impl AetherApp {
         let mut seen = HashSet::new();
         let mut catalog = Vec::new();
         let roots = self.active_section_roots();
+        let works = self.active_section_works();
 
-        // 1. Discover all series folders under Find + AetherView manga roots
+        // 1. Discover all series folders under Find + AetherView parent roots
         for root in &roots {
             let root_label = root
                 .file_name()
@@ -415,7 +729,7 @@ impl AetherApp {
                 if name.starts_with('.') {
                     continue;
                 }
-                if !folder_contains_manga_entries(&p) && !folder_contains_supported_image(&p) {
+                if !folder_has_readable_content(&p, 5) {
                     continue;
                 }
                 let key = LibraryTracker::canonical_folder_key(&p);
@@ -426,19 +740,8 @@ impl AetherApp {
                     continue;
                 }
                 let tf = self.tracker.folders.get(&key);
-                let completed_count = tf
-                    .map(|f| f.chapters.values().filter(|c| c.completed).count())
-                    .unwrap_or(0);
-                let total_chapters = tf
-                    .map(|f| f.cached_total_chapters.max(f.chapters.len()))
-                    .unwrap_or(0);
-                let has_in_progress = tf
-                    .map(|f| {
-                        f.chapters
-                            .values()
-                            .any(|c| !c.completed && (c.page > 0 || c.total_pages > 0))
-                    })
-                    .unwrap_or(false);
+                let (completed_count, total_chapters, updated_at, has_in_progress) =
+                    recursive_folder_stats(&p, &self.tracker, 5);
                 let is_favorite = self.find_favorites.contains(&key);
                 let custom_poster = self.find_custom_posters.get(&key).cloned();
 
@@ -453,12 +756,50 @@ impl AetherApp {
                     pinned: tf.map(|f| f.pinned).unwrap_or(false),
                     completed_count,
                     total_chapters,
-                    updated_at: tf.map(|f| f.updated_at).unwrap_or(0),
+                    updated_at,
                     has_in_progress,
                     is_favorite,
                     custom_poster,
                 });
             }
+        }
+
+        // 2. Add standalone single works registered via "Add Manga" / "Add Novel" directly
+        //    (e.g., `Classroom of the Elite` stays one work rather than splitting into children).
+        for work_dir in &works {
+            if !work_dir.is_dir() {
+                continue;
+            }
+            let key = LibraryTracker::canonical_folder_key(work_dir);
+            if self.find_hidden.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            let name = work_dir
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| work_dir.to_string_lossy().to_string());
+            let tf = self.tracker.folders.get(&key);
+            let (completed_count, total_chapters, updated_at, has_in_progress) =
+                recursive_folder_stats(work_dir, &self.tracker, 5);
+            let is_favorite = self.find_favorites.contains(&key);
+            let custom_poster = self.find_custom_posters.get(&key).cloned();
+
+            catalog.push(MangaWorkSummary {
+                folder_path: work_dir.clone(),
+                folder_key: key,
+                display_name: tf
+                    .map(|f| f.display_name.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name),
+                root_label: "Added".into(),
+                pinned: tf.map(|f| f.pinned).unwrap_or(false),
+                completed_count,
+                total_chapters,
+                updated_at,
+                has_in_progress,
+                is_favorite,
+                custom_poster,
+            });
         }
 
         catalog.sort_by(|a, b| {
@@ -468,11 +809,11 @@ impl AetherApp {
                 .then_with(|| natural_cmp(&a.display_name, &b.display_name))
         });
 
-        // Compute dynamic Next Up items ONLY for manga works that have >=1 finished chapter
+        // Compute dynamic Next Up items ONLY for works that have >=1 finished chapter
         // and no currently in-progress chapter.
         let in_progress_keys: HashSet<String> = self
             .tracker
-            .in_progress_resume_items_in_roots(&roots)
+            .in_progress_resume_items_in_scope(&roots, &works)
             .into_iter()
             .map(|r| LibraryTracker::canonical_folder_key(Path::new(&r.folder_path)))
             .collect();
@@ -482,36 +823,62 @@ impl AetherApp {
             if in_progress_keys.contains(&work.folder_key) || work.completed_count == 0 {
                 continue;
             }
-            let Some(tf) = self.tracker.folders.get(&work.folder_key) else {
-                continue;
-            };
-            let entries = scan_library_entries(&work.folder_path, &self.config, &self.tracker);
-            if entries.is_empty() {
+            let work_updated_at = self
+                .tracker
+                .folders
+                .get(&work.folder_key)
+                .map(|tf| {
+                    tf.chapters
+                        .values()
+                        .filter(|c| c.completed)
+                        .map(|c| c.updated_at)
+                        .max()
+                        .unwrap_or(tf.updated_at)
+                })
+                .unwrap_or(work.updated_at);
+            let mut all_paths = Vec::new();
+            collect_recursive_readable_files(&work.folder_path, 4, &mut all_paths);
+            if all_paths.is_empty() {
                 continue;
             }
-            let last_done_idx = entries.iter().rposition(|e| e.completed);
-            let last_done_ts = tf
-                .chapters
-                .values()
-                .filter(|c| c.completed)
-                .map(|c| c.updated_at)
-                .max()
-                .unwrap_or(tf.updated_at);
+            let mut last_done_ts = work_updated_at;
+            let items: Vec<(PathBuf, String, bool)> = all_paths
+                .into_iter()
+                .map(|p| {
+                    let parent = p.parent().unwrap_or(&work.folder_path);
+                    let ch = self.tracker.chapter_progress(parent, &p);
+                    let completed = ch.map(|c| c.completed).unwrap_or(false);
+                    if completed {
+                        if let Some(c) = ch {
+                            if c.updated_at > last_done_ts {
+                                last_done_ts = c.updated_at;
+                            }
+                        }
+                    }
+                    let title = p
+                        .file_stem()
+                        .or_else(|| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    (p, title, completed)
+                })
+                .collect();
+            let last_done_idx = items.iter().rposition(|(_, _, done)| *done);
             let last_done_title = last_done_idx
-                .and_then(|i| entries.get(i))
-                .map(|e| e.title.clone())
+                .and_then(|i| items.get(i))
+                .map(|(_, title, _)| title.clone())
                 .unwrap_or_default();
 
             let next_entry = last_done_idx
-                .and_then(|i| entries.iter().skip(i + 1).find(|e| !e.completed))
-                .or_else(|| entries.iter().find(|e| !e.completed));
+                .and_then(|i| items.iter().skip(i + 1).find(|(_, _, done)| !*done))
+                .or_else(|| items.iter().find(|(_, _, done)| !*done));
 
-            if let Some(ne) = next_entry {
+            if let Some((path, chapter_title, _)) = next_entry {
                 next_up.push(NextUpItem {
                     folder_path: work.folder_path.clone(),
                     folder_name: work.display_name.clone(),
-                    chapter_path: ne.path.clone(),
-                    chapter_title: ne.title.clone(),
+                    chapter_path: path.clone(),
+                    chapter_title: chapter_title.clone(),
                     last_finished_title: last_done_title,
                     updated_at: last_done_ts,
                 });
@@ -524,17 +891,18 @@ impl AetherApp {
         let window_secs = 7 * 86_400;
         let mut new_batches = Vec::new();
         for work in &catalog {
-            let entries = scan_library_entries(&work.folder_path, &self.config, &self.tracker);
-            let mut fresh: Vec<(u64, &LibraryEntry)> = Vec::new();
-            for e in &entries {
-                let canon_e = fs::canonicalize(&e.path)
-                    .unwrap_or_else(|_| e.path.clone())
+            let mut all_paths = Vec::new();
+            collect_recursive_readable_files(&work.folder_path, 4, &mut all_paths);
+            let mut fresh: Vec<(u64, PathBuf, String, String, bool)> = Vec::new();
+            for (idx, p) in all_paths.into_iter().enumerate() {
+                let canon_e = fs::canonicalize(&p)
+                    .unwrap_or_else(|_| p.clone())
                     .to_string_lossy()
                     .to_string();
                 if self.find_hidden.contains(&canon_e) {
                     continue;
                 }
-                let ts = fs::metadata(&e.path)
+                let ts = fs::metadata(&p)
                     .ok()
                     .map(|m| {
                         let mt = m
@@ -553,7 +921,19 @@ impl AetherApp {
                     })
                     .unwrap_or(0);
                 if ts > 0 && now_secs.saturating_sub(ts) <= window_secs {
-                    fresh.push((ts, e));
+                    let parent = p.parent().unwrap_or(&work.folder_path);
+                    let completed = self
+                        .tracker
+                        .chapter_progress(parent, &p)
+                        .map(|c| c.completed)
+                        .unwrap_or(false);
+                    let title = p
+                        .file_stem()
+                        .or_else(|| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let badge = aether_core::natural_sort::extract_chapter_badge(&title, idx + 1);
+                    fresh.push((ts, p, badge, title, completed));
                 }
             }
             if fresh.is_empty() {
@@ -561,25 +941,24 @@ impl AetherApp {
             }
             fresh.sort_by(|a, b| b.0.cmp(&a.0));
             let newest_ts = fresh[0].0;
-            let latest_entry = fresh[0].1;
-            let all_read = fresh.iter().all(|(_, e)| e.completed);
+            let all_read = fresh.iter().all(|(_, _, _, _, done)| *done);
             if all_read {
                 continue;
             }
             let badge = if fresh.len() == 1 {
-                format!("{} Added", latest_entry.chapter_badge)
+                format!("{} Added", fresh[0].2)
             } else {
                 format!("{} New", fresh.len())
             };
             let headline = if fresh.len() == 1 {
-                latest_entry.title.clone()
+                fresh[0].3.clone()
             } else {
                 format!("{} New Chapters", fresh.len())
             };
             new_batches.push(NewChapterBatch {
                 folder_path: work.folder_path.clone(),
                 folder_name: work.display_name.clone(),
-                latest_chapter_path: latest_entry.path.clone(),
+                latest_chapter_path: fresh[0].1.clone(),
                 badge,
                 headline,
                 newest_ts,
@@ -971,9 +1350,10 @@ impl AetherApp {
         }
 
         // 2. Chapter covers for Resume (Pick Up), Next Up, and Last 3 Finished
+        let works = self.active_section_works();
         let mut chapter_paths: Vec<PathBuf> = self
             .tracker
-            .in_progress_resume_items_in_roots(&roots)
+            .in_progress_resume_items_in_scope(&roots, &works)
             .into_iter()
             .map(|r| r.chapter_path)
             .collect();
@@ -1120,9 +1500,21 @@ impl AetherApp {
 
     pub fn discover_sibling_chapters(&mut self, active_path: &Path) {
         let Some(parent) = active_path.parent() else {
+            self.library_root = None;
+            self.library_items.clear();
+            self.cached_filtered_library_indices.clear();
+            self.current_library_index = None;
             return;
         };
-        if !self.anonymous_mode && self.is_path_under_manga_roots(parent) {
+        // Standalone PDFs/Images outside tracked Manga or Novels stay 100% pure viewers!
+        if !self.is_path_under_manga_roots(parent) {
+            self.library_root = None;
+            self.library_items.clear();
+            self.cached_filtered_library_indices.clear();
+            self.current_library_index = None;
+            return;
+        }
+        if !self.anonymous_mode {
             self.tracker.ensure_tracked_folder(parent);
         }
         let entries = scan_library_entries(parent, &self.config, &self.tracker);
@@ -1145,12 +1537,14 @@ impl AetherApp {
     pub fn open_library_folder(&mut self, dir: &Path) -> Task<Message> {
         let find_cfg = load_find_manga_config();
         self.find_manga_roots = find_cfg.manga_roots;
+        self.find_novel_roots = find_cfg.novel_roots;
         self.find_custom_posters = find_cfg.custom_posters;
         let roots = self.all_tracked_roots();
-        if merge_find_progress_into_tracker(&mut self.tracker, &roots) {
+        let works = self.all_tracked_works();
+        if merge_find_progress_into_tracker_with_works(&mut self.tracker, &roots, &works) {
             let _ = self.tracker.save();
         }
-        if !self.anonymous_mode && is_under_manga_root(dir, &roots) {
+        if !self.anonymous_mode && is_under_root_or_work(dir, &roots, &works) {
             self.tracker.ensure_tracked_folder(dir);
         }
 
@@ -1338,22 +1732,65 @@ impl AetherApp {
         if self.library_covers.len() > 48 {
             self.library_covers.clear();
         }
-        self.doc_dark_mode = self.config.novel_auto_dark_mode
-            && self
-                .library_root
-                .as_deref()
-                .map(|r| self.is_path_under_novel_roots(r))
-                .unwrap_or(false);
+        self.doc_dark_mode = false;
         self.current_library_index = Some(idx);
         self.top_bar_target = 0.0;
         self.top_bar_anim = 0.0;
         self.page_jump_editing = false;
         match entry.kind {
+            LibraryItemKind::SubFolder => {
+                self.push_nav_history();
+                self.trigger_slide_transition(180.0, 0.0);
+                self.open_library_folder(&entry.path)
+            }
             LibraryItemKind::Cbz | LibraryItemKind::Pdf => self.load_path_command(entry.path),
             LibraryItemKind::ImageFolder => {
                 self.open_loose_images_in_folder_at(&entry.path, entry.saved_page)
             }
         }
+    }
+
+    /// Returns the parent folder when browsing inside a nested subfolder strictly below a
+    /// registered manga/novel root or single work (e.g., `السنة 1` -> `Classroom of the Elite`).
+    pub fn library_parent_inside_roots(&self) -> Option<PathBuf> {
+        let cur = self.library_root.as_ref()?;
+        let parent = cur.parent()?;
+        let roots = self.all_tracked_roots();
+        let works = self.all_tracked_works();
+        if is_under_root_or_work(parent, &roots, &works) {
+            Some(parent.to_path_buf())
+        } else {
+            None
+        }
+    }
+
+    /// Breadcrumb trail from the Level-1 work folder down to `self.library_root`.
+    pub fn library_breadcrumbs(&self) -> Vec<(String, PathBuf)> {
+        let Some(cur) = self.library_root.as_ref() else {
+            return Vec::new();
+        };
+        let roots = self.all_tracked_roots();
+        let works = self.all_tracked_works();
+        let mut chain = Vec::new();
+        let mut cursor = cur.to_path_buf();
+        loop {
+            let name = cursor
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| cursor.to_string_lossy().to_string());
+            chain.push((name, cursor.clone()));
+            if !is_under_root_or_work(&cursor, &roots, &works) {
+                break;
+            }
+            match cursor.parent() {
+                Some(parent) if is_under_root_or_work(parent, &roots, &works) => {
+                    cursor = parent.to_path_buf();
+                }
+                _ => break,
+            }
+        }
+        chain.reverse();
+        chain
     }
 
     pub fn return_to_library(&mut self) -> Task<Message> {

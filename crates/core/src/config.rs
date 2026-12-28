@@ -171,6 +171,8 @@ pub struct AppConfig {
     pub window_height: u32,
     pub manga_root_folders: Vec<PathBuf>,
     pub novel_root_folders: Vec<PathBuf>,
+    pub manga_work_folders: Vec<PathBuf>,
+    pub novel_work_folders: Vec<PathBuf>,
     pub novel_auto_dark_mode: bool,
     pub home_bg_image_path: Option<PathBuf>,
     pub home_bg_blur: f32,
@@ -216,7 +218,9 @@ impl Default for AppConfig {
             window_height: 960,
             manga_root_folders: Vec::new(),
             novel_root_folders: Vec::new(),
-            novel_auto_dark_mode: true,
+            manga_work_folders: Vec::new(),
+            novel_work_folders: Vec::new(),
+            novel_auto_dark_mode: false,
             home_bg_image_path: None,
             home_bg_blur: 10.0,
             home_bg_dim: 0.55,
@@ -268,7 +272,12 @@ impl AppConfig {
         }
         let serialized = toml::to_string_pretty(self)
             .map_err(|e| AetherError::ConfigError(e.to_string()))?;
-        fs::write(&path, serialized).map_err(|source| AetherError::Io { path, source })?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, serialized).map_err(|source| AetherError::Io {
+            path: tmp.clone(),
+            source,
+        })?;
+        fs::rename(&tmp, &path).map_err(|source| AetherError::Io { path, source })?;
         Ok(())
     }
 

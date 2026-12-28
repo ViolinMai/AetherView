@@ -481,6 +481,37 @@ impl PdfDocumentHandle {
         self.page_order.get(page_index).copied()
     }
 
+    /// Returns `(width_pt, height_pt)` for `page_index` (falling back to page 0 dimensions).
+    pub fn page_size_pt(&self, page_index: usize) -> (f32, f32) {
+        let Some(&orig_num) = self.page_order.get(page_index) else {
+            return (self.default_width_pt, self.default_height_pt);
+        };
+        #[cfg(has_libmupdf)]
+        if let Some(pool) = &self.native_pool {
+            if let Ok((w, h)) = pool.with_worker(|m| {
+                m.page_size_pt(orig_num.saturating_sub(1) as usize)
+                    .ok_or_else(|| "page_size_pt failed".to_string())
+            }) {
+                return (w, h);
+            }
+        }
+        (self.default_width_pt, self.default_height_pt)
+    }
+
+    /// Renders a PDF page directly into raw RGBA pixels without storing it in the interactive LRU cache.
+    /// Used by offline Dark Mode pre-processing so memory stays O(1) per page.
+    pub fn render_page_rgba_sync(
+        &self,
+        page_index: usize,
+        dpi: f32,
+        rotation_deg: i32,
+    ) -> AetherResult<(u32, u32, Vec<u8>)> {
+        let orig_page_num = *self.page_order.get(page_index).ok_or_else(|| {
+            AetherError::PdfError(format!("Page index {} out of range", page_index))
+        })?;
+        self.rasterize_raw(orig_page_num, dpi.clamp(72.0, 300.0), rotation_deg.rem_euclid(360))
+    }
+
     pub fn page_aspect(&self, page_index: usize) -> f32 {
         self.aspect_overrides
             .read()

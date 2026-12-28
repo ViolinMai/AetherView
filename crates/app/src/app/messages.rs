@@ -23,6 +23,7 @@ pub enum LibraryItemKind {
     Cbz,
     Pdf,
     ImageFolder,
+    SubFolder,
 }
 
 impl LibraryItemKind {
@@ -31,6 +32,7 @@ impl LibraryItemKind {
             Self::Cbz => "CBZ",
             Self::Pdf => "PDF",
             Self::ImageFolder => "FOLDER",
+            Self::SubFolder => "FOLDER",
         }
     }
 }
@@ -63,6 +65,8 @@ pub struct LibraryEntry {
     pub completed: bool,
     pub is_new: bool,
     pub is_favorite: bool,
+    pub sub_completed: usize,
+    pub sub_total: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -221,9 +225,27 @@ pub enum Message {
     AddMangaRootFolder,
     MangaRootFolderSelected(Option<PathBuf>),
     RemoveMangaRootFolder(PathBuf),
+    AddMangaWork,
+    MangaWorkSelected(Option<PathBuf>),
+    RemoveMangaWork(PathBuf),
     AddNovelRootFolder,
     NovelRootFolderSelected(Option<PathBuf>),
     RemoveNovelRootFolder(PathBuf),
+    AddNovelWork,
+    NovelWorkSelected(Option<PathBuf>),
+    RemoveNovelWork(PathBuf),
+    StartNovelDarkModeConvert(PathBuf),
+    NovelDarkModeFinished {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
+    CancelNovelDarkModeConvert,
+    RestoreNovelLightMode(PathBuf),
+    StartMigrateRoot(PathBuf),
+    MigrateRootDestinationSelected {
+        old_root: PathBuf,
+        new_root: Option<PathBuf>,
+    },
     ToggleDocDarkMode,
     SetNovelAutoDarkMode(bool),
     OpenChapterDirect {
@@ -262,6 +284,7 @@ pub enum Message {
     },
     HistoryCoverFailed(String),
     ReturnToLibrary,
+    NavigateUpLibraryFolder,
     ResumeReading,
     ToggleTrackCurrentFolder,
     ToggleChapterRead(usize),
