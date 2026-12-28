@@ -691,6 +691,7 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
 
     let mut content_len = 0usize;
     let mut range_hdr: Option<String> = None;
+    let mut user_agent = String::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
@@ -699,6 +700,8 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                 content_len = vt.parse::<usize>().unwrap_or(0).min(1024 * 1024);
             } else if kl == "range" {
                 range_hdr = Some(vt.to_string());
+            } else if kl == "user-agent" {
+                user_agent = vt.to_string();
             }
         }
     }
@@ -734,20 +737,59 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
         return;
     }
 
+    if method == "GET" && path_only == "/api/sync-version" {
+        let v = compute_sync_version();
+        write_json(&mut stream, "200 OK", &json!({ "v": v })).await;
+        return;
+    }
+
+    if method == "GET" && path_only == "/api/home-bg" {
+        let st = state.clone();
+        let bytes_opt = tokio::task::spawn_blocking(move || render_home_bg_jpeg(&st))
+            .await
+            .ok()
+            .flatten();
+        if let Some(data) = bytes_opt {
+            write_response(
+                &mut stream,
+                "200 OK",
+                "image/jpeg",
+                &data,
+                &[("Cache-Control", "public, max-age=300".into())],
+            )
+            .await;
+        } else {
+            write_response(&mut stream, "404 Not Found", "text/plain", b"not found", &[]).await;
+        }
+        return;
+    }
+
     if method == "POST" {
         let st = state.clone();
+        let ua_clone = user_agent.clone();
         let ok_json = match path_only {
             "/api/progress" => {
-                let ok = tokio::task::spawn_blocking(move || handle_progress_post(&body, &st))
-                    .await
-                    .unwrap_or(false);
+                let ok = tokio::task::spawn_blocking(move || {
+                    handle_progress_post(&body, &ua_clone, &st)
+                })
+                .await
+                .unwrap_or(false);
                 Some((ok, json!({"ok": ok})))
             }
             "/api/mark-read" => {
-                let ok = tokio::task::spawn_blocking(move || handle_mark_read_post(&body, &st))
-                    .await
-                    .unwrap_or(false);
+                let ok = tokio::task::spawn_blocking(move || {
+                    handle_mark_read_post(&body, &ua_clone, &st)
+                })
+                .await
+                .unwrap_or(false);
                 Some((ok, json!({"ok": ok})))
+            }
+            "/api/archive" => {
+                let res = tokio::task::spawn_blocking(move || handle_archive_post(&body, &st))
+                    .await
+                    .ok()
+                    .flatten();
+                Some((res.is_some(), json!({"ok": res.is_some(), "archived": res.unwrap_or(false)})))
             }
             "/api/favorite" => {
                 let res = tokio::task::spawn_blocking(move || handle_favorite_post(&body, &st))
@@ -1092,6 +1134,93 @@ async fn stream_download_file(
     }
 }
 
+fn detect_device_label(ua: &str, client_hint: Option<&str>) -> String {
+    if let Some(h) = client_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe: String = h.chars().take(24).collect();
+        return safe;
+    }
+    let u = ua.to_ascii_lowercase();
+    if u.contains("ipad") {
+        "iPad".into()
+    } else if u.contains("iphone") {
+        "iPhone".into()
+    } else if u.contains("android") {
+        "Android".into()
+    } else if u.contains("macintosh") || u.contains("mac os") {
+        "Mac".into()
+    } else if u.contains("windows") {
+        "Windows".into()
+    } else if u.contains("linux") {
+        "Linux".into()
+    } else {
+        "Web".into()
+    }
+}
+
+fn compute_sync_version() -> u64 {
+    let mut max_ms = 0u64;
+    for p in [
+        Some(LibraryTracker::storage_path()),
+        aether_core::find_progress_file(),
+        Some(AppConfig::config_file_path()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(m) = fs::metadata(p).and_then(|m| m.modified()) {
+            let ms = m
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            if ms > max_ms {
+                max_ms = ms;
+            }
+        }
+    }
+    max_ms
+}
+
+fn render_home_bg_jpeg(state: &ServerState) -> Option<Vec<u8>> {
+    let snap = state.snapshot();
+    if !snap.cfg.sync_home_bg_to_web {
+        return None;
+    }
+    let bg_path = snap.cfg.home_bg_image_path.as_ref()?;
+    if !bg_path.is_file() {
+        return None;
+    }
+    let [cx, cy, cw, ch] = snap.cfg.home_bg_crop;
+    let cache_key = format!(
+        "home_bg:{}:{:.0}:{:.2}:{:.2}:{:.2}:{:.2}",
+        bg_path.to_string_lossy(),
+        snap.cfg.home_bg_blur,
+        cx,
+        cy,
+        cw,
+        ch
+    );
+    if let Some(hit) = state.pdf_page_cache.lock().get(&cache_key).cloned() {
+        return Some(hit);
+    }
+    let (w, h, rgba) = aether_image::prepare_home_background_rgba(
+        bg_path,
+        snap.cfg.home_bg_crop,
+        snap.cfg.home_bg_blur,
+        1440,
+        900,
+    )?;
+    let jpeg = encode_rgba_jpeg(w, h, &rgba, 80)?;
+    state.pdf_page_cache.lock().put(cache_key, jpeg.clone());
+    Some(jpeg)
+}
+
+fn is_archived_in_cfg(cfg: &AppConfig, dir: &Path) -> bool {
+    let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    cfg.archived_folders
+        .iter()
+        .any(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canon)
+}
+
 fn build_home_json(state: &ServerState) -> Value {
     let now = current_unix_secs();
     let snap = state.snapshot();
@@ -1113,6 +1242,7 @@ fn build_home_json(state: &ServerState) -> Value {
 
     let reading_now: Vec<Value> = resume
         .iter()
+        .filter(|r| !is_archived_in_cfg(&snap.cfg, Path::new(&r.folder_path)))
         .filter_map(|r| {
             let fk = LibraryTracker::canonical_folder_key(Path::new(&r.folder_path));
             let sid = id_by_key.get(&fk)?;
@@ -1125,7 +1255,8 @@ fn build_home_json(state: &ServerState) -> Value {
                 "page": r.page,
                 "total_pages": r.total_pages,
                 "percent": r.percent,
-                "when": format_relative_timestamp(r.updated_at, now),
+                "device": r.device,
+                "when": aether_core::format_relative_with_device(r.updated_at, now, r.device.as_deref()),
             }))
         })
         .collect();
@@ -1133,10 +1264,12 @@ fn build_home_json(state: &ServerState) -> Value {
     let mut next_up_items = Vec::new();
     let mut new_chapter_items = Vec::new();
     let mut series_json = Vec::new();
+    let mut archived_json = Vec::new();
     let mut fav_chapters_json = Vec::new();
     let window_secs = 7 * 86_400;
 
     for (sid, dir, _) in &snap.series {
+        let archived = is_archived_in_cfg(&snap.cfg, dir);
         let fk = LibraryTracker::canonical_folder_key(dir);
         let tf = snap.tracker.folders.get(&fk);
         let name = dir
@@ -1161,6 +1294,26 @@ fn build_home_json(state: &ServerState) -> Value {
             crate::app::library::recursive_folder_stats(dir, &snap.tracker, 5);
         let updated_at = updated_at.max(tf.map(|f| f.updated_at).unwrap_or(0));
         let is_fav = snap.favorites.contains(&fk);
+        let section =
+            if aether_core::is_under_root_or_work(dir, &snap.novel_roots, &snap.novel_works) {
+                "novels"
+            } else {
+                "manga"
+            };
+
+        if archived {
+            archived_json.push(json!({
+                "id": sid,
+                "name": name,
+                "section": section,
+                "completed_count": completed_count,
+                "total_chapters": total_chapters,
+                "updated_at": updated_at,
+                "is_favorite": is_fav,
+                "is_archived": true,
+            }));
+            continue;
+        }
 
         if !in_prog_keys.contains(&fk) && completed_count > 0 {
             let last_done_idx = entries.iter().rposition(|e| e.completed);
@@ -1274,19 +1427,41 @@ fn build_home_json(state: &ServerState) -> Value {
                 "page": h.page,
                 "total_pages": h.total_pages,
                 "completed": h.completed,
-                "when": format_relative_timestamp(h.read_at, now),
+                "device": h.device,
+                "when": aether_core::format_relative_with_device(h.read_at, now, h.device.as_deref()),
                 "thumb_file": h.thumb_file,
                 "exists": exists,
             })
         })
         .collect();
 
+    let bg_enabled = snap.cfg.sync_home_bg_to_web
+        && snap
+            .cfg
+            .home_bg_image_path
+            .as_ref()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
+    let home_bg = json!({
+        "enabled": bg_enabled,
+        "dim": snap.cfg.home_bg_dim.clamp(0.0, 0.95),
+        "fit": match snap.cfg.home_bg_fit {
+            aether_core::HomeBgFitMode::AutoFit => "cover",
+            aether_core::HomeBgFitMode::Contain => "contain",
+            aether_core::HomeBgFitMode::Fill => "100% 100%",
+        },
+        "v": compute_sync_version(),
+    });
+
     json!({
         "accent_hex": accent_hex,
+        "sync_version": compute_sync_version(),
+        "home_bg": home_bg,
         "reading_now": reading_now,
         "next_up": next_up_items.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "new_chapters": new_chapter_items.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "series": series_json,
+        "archived": archived_json,
         "favorite_chapters": fav_chapters_json,
         "history": history,
     })
@@ -1675,7 +1850,7 @@ fn serve_chapter_page(
     Some(("image/jpeg", jpeg))
 }
 
-fn handle_progress_post(body: &[u8], state: &ServerState) -> bool {
+fn handle_progress_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
     let Ok(val) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
@@ -1688,6 +1863,7 @@ fn handle_progress_post(body: &[u8], state: &ServerState) -> bool {
     let page = val.get("page").and_then(Value::as_u64).unwrap_or(0) as usize;
     let total_pages = val.get("total_pages").and_then(Value::as_u64).unwrap_or(0) as usize;
     let completed = val.get("completed").and_then(Value::as_bool).unwrap_or(false);
+    let device = detect_device_label(ua, val.get("device").and_then(Value::as_str));
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
@@ -1700,7 +1876,7 @@ fn handle_progress_post(body: &[u8], state: &ServerState) -> bool {
 
     let mut tracker = LibraryTracker::load();
     tracker.ensure_tracked_folder(&dir);
-    tracker.record_progress(&dir, &fp, page, total_pages, completed);
+    tracker.record_progress_with_device(&dir, &fp, page, total_pages, completed, Some(&device));
     if let Some(kind) = library_item_kind_for_path(&fp) {
         if let Some(tf) = ensure_history_thumb_jpeg(&fp, kind, &state.image_engine) {
             let fk = LibraryTracker::canonical_folder_key(&dir);
@@ -1717,7 +1893,29 @@ fn handle_progress_post(body: &[u8], state: &ServerState) -> bool {
     true
 }
 
-fn handle_mark_read_post(body: &[u8], state: &ServerState) -> bool {
+fn handle_archive_post(body: &[u8], state: &ServerState) -> Option<bool> {
+    let val = serde_json::from_slice::<Value>(body).ok()?;
+    let sid = val.get("series_id").and_then(Value::as_str)?;
+    let _guard = state.write_lock.lock();
+    let snap = state.snapshot();
+    let (dir, _) = resolve_folder_by_sid(sid, &snap)?;
+    let canon = fs::canonicalize(&dir).unwrap_or(dir);
+    let mut cfg = AppConfig::load();
+    let before = cfg.archived_folders.len();
+    cfg.archived_folders
+        .retain(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon);
+    let now_archived = if cfg.archived_folders.len() == before {
+        cfg.archived_folders.push(canon);
+        true
+    } else {
+        false
+    };
+    let _ = cfg.save();
+    state.invalidate_snapshot();
+    Some(now_archived)
+}
+
+fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
     let Ok(val) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
@@ -1728,6 +1926,7 @@ fn handle_mark_read_post(body: &[u8], state: &ServerState) -> bool {
         return false;
     };
     let completed = val.get("completed").and_then(Value::as_bool).unwrap_or(true);
+    let device = detect_device_label(ua, val.get("device").and_then(Value::as_str));
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
@@ -1755,6 +1954,7 @@ fn handle_mark_read_post(body: &[u8], state: &ServerState) -> bool {
                 ch.page = 0;
             }
             ch.updated_at = ts;
+            ch.device = Some(device.clone());
             (ch.page, ch.total_pages)
         } else {
             (0, 0)
@@ -1762,7 +1962,16 @@ fn handle_mark_read_post(body: &[u8], state: &ServerState) -> bool {
         if completed {
             let tf = library_item_kind_for_path(&fp)
                 .and_then(|k| ensure_history_thumb_jpeg(&fp, k, &state.image_engine));
-            tracker.upsert_history_entry(&dir, &fp, pg, tot, true, ts, tf);
+            tracker.upsert_history_entry_with_device(
+                &dir,
+                &fp,
+                pg,
+                tot,
+                true,
+                ts,
+                tf,
+                Some(&device),
+            );
         }
         sync_chapter_progress_to_find(&fp, pg, tot, completed, ts);
     }

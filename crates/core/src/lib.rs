@@ -26,7 +26,7 @@ pub use migration::{
 pub use natural_sort::{extract_chapter_badge, natural_cmp, smart_chapter_cmp};
 pub use scheduler::{SharedScheduler, TaskPriority, TaskScheduler};
 pub use tracking::{
-    ChapterProgress, FinishedChapterSummary, LibraryTracker, ReadingHistoryEntry, ResumeSeriesItem,
-    TrackedFolder,
+    format_relative_with_device, ChapterProgress, FinishedChapterSummary, LibraryTracker,
+    ReadingHistoryEntry, ResumeSeriesItem, TrackedFolder,
 };
 pub use types::*;

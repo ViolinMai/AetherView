@@ -20,6 +20,7 @@ pub struct ChapterProgress {
     pub total_pages: usize,
     pub completed: bool,
     pub updated_at: u64,
+    pub device: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -36,6 +37,7 @@ pub struct TrackedFolder {
     pub cached_total_chapters: usize,
     pub saved_zoom: Option<f32>,
     pub updated_at: u64,
+    pub last_device: Option<String>,
     pub chapters: HashMap<String, ChapterProgress>,
 }
 
@@ -60,6 +62,7 @@ pub struct ResumeSeriesItem {
     pub total_pages: usize,
     pub percent: u8,
     pub updated_at: u64,
+    pub device: Option<String>,
     pub completed_count: usize,
     pub total_chapters: usize,
 }
@@ -77,6 +80,17 @@ pub struct ReadingHistoryEntry {
     pub completed: bool,
     pub read_at: u64,
     pub thumb_file: Option<String>,
+    pub device: Option<String>,
+}
+
+/// Formats relative time followed by ` · <device>` when a device label is available.
+pub fn format_relative_with_device(unix_secs: u64, now_secs: u64, device: Option<&str>) -> String {
+    let base = format_relative_timestamp(unix_secs, now_secs);
+    match device.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) if !base.is_empty() => format!("{base} · {d}"),
+        Some(d) => d.to_string(),
+        None => base,
+    }
 }
 
 /// Converts a Unix timestamp into a human-friendly relative date label:
@@ -155,6 +169,7 @@ impl LibraryTracker {
             .unwrap_or_else(|| PathBuf::from("aetherview_history_thumbs"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_history_entry(
         &mut self,
         dir: &Path,
@@ -164,6 +179,30 @@ impl LibraryTracker {
         completed: bool,
         read_at: u64,
         thumb_file: Option<String>,
+    ) {
+        self.upsert_history_entry_with_device(
+            dir,
+            entry_path,
+            page,
+            total_pages,
+            completed,
+            read_at,
+            thumb_file,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_history_entry_with_device(
+        &mut self,
+        dir: &Path,
+        entry_path: &Path,
+        page: usize,
+        total_pages: usize,
+        completed: bool,
+        read_at: u64,
+        thumb_file: Option<String>,
+        device: Option<&str>,
     ) {
         let folder_key = Self::canonical_folder_key(dir);
         let folder_name = dir
@@ -177,6 +216,7 @@ impl LibraryTracker {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| chapter_key.clone());
         let chapter_path = entry_path.to_string_lossy().to_string();
+        let dev_owned = device.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
 
         if let Some(existing) = self
             .history
@@ -197,6 +237,9 @@ impl LibraryTracker {
             if thumb_file.is_some() {
                 existing.thumb_file = thumb_file;
             }
+            if dev_owned.is_some() {
+                existing.device = dev_owned;
+            }
         } else {
             self.history.push(ReadingHistoryEntry {
                 folder_key,
@@ -209,6 +252,7 @@ impl LibraryTracker {
                 completed,
                 read_at,
                 thumb_file,
+                device: dev_owned,
             });
         }
 
@@ -550,6 +594,11 @@ impl LibraryTracker {
                 } else {
                     0
                 };
+                let device = folder
+                    .chapters
+                    .get(&ch_key)
+                    .and_then(|c| c.device.clone())
+                    .or_else(|| folder.last_device.clone());
                 out.push(ResumeSeriesItem {
                     folder_path: folder.folder_path.clone(),
                     folder_name: folder.display_name.clone(),
@@ -560,6 +609,7 @@ impl LibraryTracker {
                     total_pages,
                     percent,
                     updated_at,
+                    device,
                     completed_count,
                     total_chapters,
                 });
@@ -611,6 +661,25 @@ impl LibraryTracker {
         total_pages: usize,
         force_completed: bool,
     ) -> bool {
+        self.record_progress_with_device(
+            dir,
+            entry_path,
+            page,
+            total_pages,
+            force_completed,
+            Some("PC"),
+        )
+    }
+
+    pub fn record_progress_with_device(
+        &mut self,
+        dir: &Path,
+        entry_path: &Path,
+        page: usize,
+        total_pages: usize,
+        force_completed: bool,
+        device: Option<&str>,
+    ) -> bool {
         let folder_key = Self::canonical_folder_key(dir);
         let Some(folder) = self.folders.get_mut(&folder_key) else {
             return false;
@@ -626,6 +695,7 @@ impl LibraryTracker {
         } else {
             page
         };
+        let dev_owned = device.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
 
         let ch = folder.chapters.entry(ch_key.clone()).or_default();
         let was_completed = ch.completed;
@@ -636,6 +706,9 @@ impl LibraryTracker {
         }
         ch.completed = was_completed || force_completed || hit_end;
         ch.updated_at = ts;
+        if dev_owned.is_some() {
+            ch.device = dev_owned.clone();
+        }
 
         let completed_now = ch.completed;
         let total_now = ch.total_pages;
@@ -648,8 +721,11 @@ impl LibraryTracker {
         folder.last_page = clamped_page;
         folder.last_total_pages = total_now;
         folder.updated_at = ts;
+        if dev_owned.is_some() {
+            folder.last_device = dev_owned.clone();
+        }
 
-        self.upsert_history_entry(
+        self.upsert_history_entry_with_device(
             dir,
             entry_path,
             clamped_page,
@@ -657,6 +733,7 @@ impl LibraryTracker {
             completed_now,
             ts,
             None,
+            dev_owned.as_deref(),
         );
 
         !was_completed && completed_now

@@ -193,6 +193,75 @@ impl AetherApp {
                 self.refresh_home_catalog();
                 self.schedule_home_tracked_covers()
             }
+            Message::ToggleArchiveFolder(folder_path) => {
+                self.context_menu = None;
+                let canon = fs::canonicalize(&folder_path).unwrap_or(folder_path);
+                let before = self.config.archived_folders.len();
+                self.config.archived_folders.retain(|p| {
+                    fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != canon
+                });
+                if self.config.archived_folders.len() == before {
+                    self.config.archived_folders.push(canon);
+                    self.status_message = "Series archived.".into();
+                } else {
+                    self.status_message = "Series restored from archive.".into();
+                }
+                let _ = self.config.save();
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::UnhidePath(path) => {
+                aether_core::set_find_hidden(&path, false);
+                let canon = fs::canonicalize(&path)
+                    .unwrap_or_else(|_| path.clone())
+                    .to_string_lossy()
+                    .to_string();
+                self.find_hidden.remove(&canon);
+                self.find_hidden.remove(&path.to_string_lossy().to_string());
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::UnhideAllPaths => {
+                let all: Vec<PathBuf> = self.find_hidden.iter().map(PathBuf::from).collect();
+                for p in all {
+                    aether_core::set_find_hidden(&p, false);
+                }
+                self.find_hidden.clear();
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::SetSyncHomeBgToWeb(enabled) => {
+                self.config.sync_home_bg_to_web = enabled;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::BackgroundSyncTick => {
+                let trk_m = fs::metadata(aether_core::LibraryTracker::storage_path())
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let find_m = aether_core::find_progress_file()
+                    .and_then(|p| fs::metadata(p).ok())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                if (trk_m, find_m) != self.last_sync_mtimes {
+                    let was_init = self.last_sync_mtimes != (0, 0);
+                    self.last_sync_mtimes = (trk_m, find_m);
+                    if was_init {
+                        self.tracker = aether_core::LibraryTracker::load();
+                        self.reload_find_sync_and_catalog();
+                        if self.content_type == ActiveContentType::Library {
+                            self.refresh_library_progress();
+                        }
+                        return self.schedule_home_tracked_covers();
+                    }
+                }
+                Task::none()
+            }
             Message::AddMangaRootFolder => {
                 Task::perform(open_directory_dialog(), Message::MangaRootFolderSelected)
             }

@@ -155,6 +155,7 @@ pub enum HomeTab {
     Search,
     AllManga,
     History,
+    Archive,
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +223,11 @@ pub enum Message {
     HomeSearchChanged(String),
     HistorySearchChanged(String),
     TogglePinFolder(PathBuf),
+    ToggleArchiveFolder(PathBuf),
+    UnhidePath(PathBuf),
+    UnhideAllPaths,
+    SetSyncHomeBgToWeb(bool),
+    BackgroundSyncTick,
     AddMangaRootFolder,
     MangaRootFolderSelected(Option<PathBuf>),
     RemoveMangaRootFolder(PathBuf),

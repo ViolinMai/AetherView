@@ -57,26 +57,25 @@ pub fn scan_library_entries(
                 continue;
             }
         } else if path.is_file() {
-            let ext = path
+            let Some(doc_kind) = detect_doc_kind_for_file(&path) else {
+                continue;
+            };
+            let ext_lc = path
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_default();
-            if ext == "cbz" {
-                let stem = path
-                    .file_stem()
+            // Keep full filename when extension is missing or numeric (e.g. `فصل النخبة--- المجلد 4.5` PDF!)
+            let display_title = if (doc_kind == LibraryItemKind::Pdf && ext_lc == "pdf")
+                || (doc_kind == LibraryItemKind::Cbz && ext_lc == "cbz")
+            {
+                path.file_stem()
                     .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or(file_name);
-                (LibraryItemKind::Cbz, stem, 0, 0, 0, 0)
-            } else if ext == "pdf" {
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or(file_name);
-                (LibraryItemKind::Pdf, stem, 0, 0, 0, 0)
+                    .unwrap_or(file_name)
             } else {
-                continue;
-            }
+                file_name
+            };
+            (doc_kind, display_title, 0, 0, 0, 0)
         } else {
             continue;
         };
@@ -200,24 +199,46 @@ fn count_folder_images_and_bytes(dir: &Path) -> (usize, u64) {
     (count, bytes)
 }
 
+/// Detects PDF/CBZ documents by extension first, and falls back to 5-byte magic sniffing ONLY
+/// for extensionless or numeric-extension files (e.g. `فصل النخبة--- المجلد 4.5` which is a PDF!).
+pub fn detect_doc_kind_for_file(path: &Path) -> Option<LibraryItemKind> {
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "cbz" {
+        return Some(LibraryItemKind::Cbz);
+    }
+    if ext == "pdf" {
+        return Some(LibraryItemKind::Pdf);
+    }
+    // Only sniff magic bytes when extension is empty or purely numeric (never touch .jpg/.mkv/.txt/etc.)
+    if !ext.is_empty() && !ext.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    use std::io::Read;
+    let mut f = fs::File::open(path).ok()?;
+    let mut magic = [0u8; 5];
+    let n = f.read(&mut magic).ok()?;
+    if n >= 5 && &magic[..5] == b"%PDF-" {
+        return Some(LibraryItemKind::Pdf);
+    }
+    if n >= 4 && ext.is_empty() && &magic[..4] == b"PK\x03\x04" {
+        return Some(LibraryItemKind::Cbz);
+    }
+    None
+}
+
 fn folder_contains_manga_entries(dir: &Path) -> bool {
     let Ok(rd) = fs::read_dir(dir) else {
         return false;
     };
-    rd.filter_map(Result::ok).any(|e| {
-        let p = e.path();
-        if p.is_file() {
-            matches!(
-                p.extension()
-                    .and_then(|x| x.to_str())
-                    .map(|s| s.to_ascii_lowercase())
-                    .as_deref(),
-                Some("cbz") | Some("pdf")
-            )
-        } else {
-            false
-        }
-    })
+    rd.filter_map(Result::ok)
+        .any(|e| {
+            let p = e.path();
+            p.is_file() && detect_doc_kind_for_file(&p).is_some()
+        })
 }
 
 fn folder_has_readable_subdirs(dir: &Path, max_depth: usize) -> bool {
@@ -286,14 +307,7 @@ pub fn recursive_folder_stats(
             continue;
         }
         if p.is_file() {
-            let is_doc = matches!(
-                p.extension()
-                    .and_then(|x| x.to_str())
-                    .map(|s| s.to_ascii_lowercase())
-                    .as_deref(),
-                Some("cbz") | Some("pdf")
-            );
-            if !is_doc {
+            if detect_doc_kind_for_file(&p).is_none() {
                 continue;
             }
             total += 1;
@@ -404,13 +418,7 @@ pub fn collect_recursive_readable_files(dir: &Path, max_depth: usize, out: &mut 
 
     for (_, p) in children {
         if p.is_file() {
-            if matches!(
-                p.extension()
-                    .and_then(|x| x.to_str())
-                    .map(|s| s.to_ascii_lowercase())
-                    .as_deref(),
-                Some("cbz") | Some("pdf")
-            ) {
+            if detect_doc_kind_for_file(&p).is_some() {
                 out.push(p);
             }
         } else if p.is_dir() && max_depth > 0 {
@@ -466,16 +474,7 @@ pub fn library_item_kind_for_path(path: &Path) -> Option<LibraryItemKind> {
     if path.is_dir() {
         Some(LibraryItemKind::ImageFolder)
     } else {
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("cbz") => Some(LibraryItemKind::Cbz),
-            Some("pdf") => Some(LibraryItemKind::Pdf),
-            _ => None,
-        }
+        detect_doc_kind_for_file(path)
     }
 }
 
@@ -755,9 +754,17 @@ impl AetherApp {
         self.refresh_home_catalog();
     }
 
+    pub fn is_folder_archived(&self, dir: &Path) -> bool {
+        let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        self.config.archived_folders.iter().any(|p| {
+            fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canon
+        })
+    }
+
     pub fn refresh_home_catalog(&mut self) {
         let mut seen = HashSet::new();
         let mut catalog = Vec::new();
+        let mut archived = Vec::new();
         let roots = self.active_section_roots();
         let works = self.active_section_works();
 
@@ -858,6 +865,16 @@ impl AetherApp {
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
                 .then_with(|| natural_cmp(&a.display_name, &b.display_name))
         });
+
+        let mut active_catalog = Vec::with_capacity(catalog.len());
+        for w in catalog {
+            if self.is_folder_archived(&w.folder_path) {
+                archived.push(w);
+            } else {
+                active_catalog.push(w);
+            }
+        }
+        let catalog = active_catalog;
 
         // Compute dynamic Next Up items ONLY for works that have >=1 finished chapter
         // and no currently in-progress chapter.
@@ -1017,6 +1034,7 @@ impl AetherApp {
         new_batches.sort_by(|a, b| b.newest_ts.cmp(&a.newest_ts));
 
         self.home_catalog = catalog;
+        self.home_archived_catalog = archived;
         self.home_next_up = next_up;
         self.home_new_chapters = new_batches;
 
@@ -1024,6 +1042,7 @@ impl AetherApp {
         let valid_keys: HashSet<&str> = self
             .home_catalog
             .iter()
+            .chain(self.home_archived_catalog.iter())
             .map(|w| w.folder_key.as_str())
             .collect();
         self.home_series_covers
@@ -1344,8 +1363,8 @@ impl AetherApp {
         let mut tasks = Vec::new();
         let roots = self.active_section_roots();
 
-        // 1. Series posters (custom poster -> local poster -> Chapter 1 page 1)
-        for work in &self.home_catalog {
+        // 1. Series posters (custom poster -> local poster -> Chapter 1 page 1) for active & archived
+        for work in self.home_catalog.iter().chain(self.home_archived_catalog.iter()) {
             let folder_key = work.folder_key.clone();
             if self.home_series_covers.contains_key(&folder_key)
                 || !self.home_inflight_covers.insert(folder_key.clone())

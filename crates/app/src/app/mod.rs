@@ -99,7 +99,9 @@ pub struct AetherApp {
     pub home_search_query: String,
     pub history_search_query: String,
     pub home_catalog: Vec<MangaWorkSummary>,
+    pub home_archived_catalog: Vec<MangaWorkSummary>,
     pub home_next_up: Vec<NextUpItem>,
+    pub last_sync_mtimes: (u64, u64),
     pub home_new_chapters: Vec<NewChapterBatch>,
     pub home_series_covers: HashMap<String, (u32, u32, ImageHandle)>,
     pub home_inflight_covers: HashSet<String>,
@@ -358,7 +360,9 @@ impl AetherApp {
             home_search_query: String::new(),
             history_search_query: String::new(),
             home_catalog: Vec::new(),
+            home_archived_catalog: Vec::new(),
             home_next_up: Vec::new(),
+            last_sync_mtimes: (0, 0),
             home_new_chapters: Vec::new(),
             home_series_covers: HashMap::new(),
             home_inflight_covers: HashSet::new(),
@@ -526,6 +530,7 @@ impl AetherApp {
             HomeTab::Search => 2,
             HomeTab::AllManga => 3,
             HomeTab::History => 4,
+            HomeTab::Archive => 5,
         }
     }
 
@@ -879,7 +884,16 @@ impl AetherApp {
             Subscription::none()
         };
 
-        Subscription::batch(vec![events, wayland_dnd, ticker, idle_timer])
+        let bg_sync_timer = if matches!(
+            self.content_type,
+            ActiveContentType::None | ActiveContentType::Library
+        ) {
+            iced::time::every(Duration::from_secs(6)).map(|_| Message::BackgroundSyncTick)
+        } else {
+            Subscription::none()
+        };
+
+        Subscription::batch(vec![events, wayland_dnd, ticker, idle_timer, bg_sync_timer])
     }
 
     pub fn selected_ocr_text_joined(&self) -> String {

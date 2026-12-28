@@ -216,7 +216,8 @@ impl AetherApp {
                         .push(
                             container(right_fg)
                                 .width(Length::Fill)
-                                .height(Length::Fill),
+                                .height(Length::Fill)
+                                .clip(true),
                         )
                         .width(Length::Fill)
                         .height(Length::Fill)
@@ -225,6 +226,7 @@ impl AetherApp {
                     container(right_fg)
                         .width(Length::Fill)
                         .height(Length::Fill)
+                        .clip(true)
                         .style(canvas_backdrop_style(p))
                         .into()
                 }
@@ -232,11 +234,61 @@ impl AetherApp {
                 container(right_fg)
                     .width(Length::Fill)
                     .height(Length::Fill)
+                    .clip(true)
                     .style(canvas_backdrop_style(p))
                     .into()
             };
 
         root_row.push(right_pane).into()
+    }
+
+    fn view_server_status_dot(&self, p: UiPalette) -> Element<'_, Message> {
+        let (dot_col, tip_msg) = if self.manga_server_running {
+            (
+                Color::from_rgb8(48, 209, 88),
+                format!(
+                    "LAN Server Running — {} (Click to manage)",
+                    self.manga_server_url
+                ),
+            )
+        } else if self.manga_server_error.is_none()
+            && (self.config.manga_server_enabled
+                || self.config.manga_server_autostart != aether_core::ServerAutoStart::Manual
+                || self.manga_server_notice.is_some())
+        {
+            (
+                Color::from_rgb8(255, 159, 10),
+                "LAN Server Paused / Stopped Temporarily (Click to start)".to_string(),
+            )
+        } else {
+            (
+                Color::from_rgb8(255, 69, 58),
+                self.manga_server_error
+                    .as_ref()
+                    .map(|e| format!("LAN Server Offline — {}", e))
+                    .unwrap_or_else(|| "LAN Server Offline / Stopped (Click to enable)".to_string()),
+            )
+        };
+        tip(
+            button(
+                container(row![])
+                    .width(Length::Fixed(10.0))
+                    .height(Length::Fixed(10.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dot_col)),
+                        border: Border {
+                            radius: 5.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .padding([9, 9])
+            .style(icon_button_style(p))
+            .on_press(Message::ToggleSettingsModal),
+            tip_msg,
+            iced::widget::tooltip::Position::Bottom,
+        )
     }
 
     fn view_home_sidebar(&self, p: UiPalette) -> Element<'_, Message> {
@@ -253,6 +305,7 @@ impl AetherApp {
                 iced::widget::tooltip::Position::Bottom,
             ),
             horizontal_space(),
+            self.view_server_status_dot(p),
             tip(
                 button(icon(IconKind::Refresh, 17.0))
                     .padding([7, 8])
@@ -634,49 +687,34 @@ impl AetherApp {
             .push(pinned_section)
             .push(lib_section);
 
-        if self.manga_server_running {
-            sidebar_inner = sidebar_inner.push(
-                container(
-                    button(
-                        row![
-                            container(row![])
-                                .width(Length::Fixed(8.0))
-                                .height(Length::Fixed(8.0))
-                                .style(|_| container::Style {
-                                    background: Some(Background::Color(Color::from_rgb8(
-                                        48, 209, 88
-                                    ))),
-                                    border: Border {
-                                        radius: 4.0.into(),
-                                        ..Default::default()
-                                    },
-                                    ..Default::default()
-                                }),
-                            column![
-                                self.txt_med("LAN Server Live")
-                                    .size(13)
-                                    .color(p.text_primary),
-                                self.txt(&self.manga_server_url)
-                                    .size(12)
-                                    .color(p.accent)
-                                    .wrapping(Wrapping::None),
-                            ]
-                            .spacing(1),
-                            horizontal_space(),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([9, 12])
-                    .style(menu_row_style(p, false))
-                    .on_press(Message::CopyMangaServerUrl),
+        let is_archive =
+            self.content_type == ActiveContentType::None && self.home_tab == HomeTab::Archive;
+        let archive_count = self.home_archived_catalog.len();
+        sidebar_inner = sidebar_inner.push(
+            container(
+                button(
+                    row![
+                        icon(IconKind::Library, 16.0),
+                        self.txt_med("Archive")
+                            .size(15)
+                            .color(p.text_primary),
+                        horizontal_space(),
+                        self.txt(format!("{}", archive_count))
+                            .size(13)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding(2)
-                .style(grouped_card_style(p)),
-            );
-        }
+                .padding([10, 12])
+                .style(menu_row_style(p, is_archive))
+                .on_press(Message::SetHomeTab(HomeTab::Archive)),
+            )
+            .width(Length::Fill)
+            .padding(4)
+            .style(grouped_card_style(p)),
+        );
 
         if self.anonymous_mode {
             sidebar_inner = sidebar_inner.push(
@@ -729,6 +767,7 @@ impl AetherApp {
                     iced::widget::tooltip::Position::Bottom,
                 ),
                 horizontal_space(),
+                self.view_server_status_dot(p),
                 tip(
                     button(icon(IconKind::Refresh, 17.0))
                         .padding([7, 9])
@@ -762,6 +801,7 @@ impl AetherApp {
             HomeTab::Search => self.view_home_search(p),
             HomeTab::AllManga => self.view_home_all_manga(p),
             HomeTab::History => self.view_home_history(p),
+            HomeTab::Archive => self.view_home_archive(p),
         };
 
         let mut main_col = column![top_bar_strip].width(Length::Fill).height(Length::Fill);
@@ -804,11 +844,14 @@ impl AetherApp {
         let now_secs = aether_core::tracking::current_unix_secs();
         let roots = self.active_section_roots();
         let works = self.active_section_works();
-        let resume_items = if roots.is_empty() && works.is_empty() {
+        let resume_items: Vec<_> = if roots.is_empty() && works.is_empty() {
             Vec::new()
         } else {
             self.tracker
                 .in_progress_resume_items_in_scope(&roots, &works)
+                .into_iter()
+                .filter(|it| !self.is_folder_archived(Path::new(&it.folder_path)))
+                .collect()
         };
 
         let pad_x = self.effective_home_pad_x() as u16;
@@ -833,9 +876,10 @@ impl AetherApp {
                 let mut r = Row::new().spacing(card_gap);
                 for item in chunk {
                     let cover = self.home_chapter_covers.get(&item.chapter_path);
-                    let when = aether_core::tracking::format_relative_timestamp(
+                    let when = aether_core::tracking::format_relative_with_device(
                         item.updated_at,
                         now_secs,
+                        item.device.as_deref(),
                     );
                     let ratio = if item.total_pages > 0 {
                         ((item.page + 1) as f32 / item.total_pages as f32).clamp(0.0, 1.0)
@@ -1600,6 +1644,61 @@ impl AetherApp {
             .into()
     }
 
+    fn view_home_archive(&self, p: UiPalette) -> Element<'_, Message> {
+        let pad_x = self.effective_home_pad_x() as u16;
+        let avail_w = self.effective_home_avail_w();
+        let mut content = Column::new()
+            .spacing(22)
+            .padding([0, pad_x])
+            .width(Length::Fill);
+
+        content = content.push(
+            row![
+                self.txt_bold("Archive").size(42).color(p.text_primary),
+                self.txt(format!("{}", self.home_archived_catalog.len()))
+                    .size(18)
+                    .color(p.text_muted),
+                horizontal_space(),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+
+        if self.home_archived_catalog.is_empty() {
+            content = content.push(
+                container(
+                    column![
+                        icon(IconKind::Library, 36.0),
+                        self.txt_semi("Archive is empty")
+                            .size(18)
+                            .color(p.text_primary),
+                        self.txt("Use ⋯ → Archive Series on any work to move it here without deleting progress.")
+                            .size(14)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([52, 24])
+                .align_x(Horizontal::Center)
+                .style(grouped_card_style(p)),
+            );
+        } else {
+            content = content.push(self.view_manga_poster_grid(
+                p,
+                &self.home_archived_catalog,
+                avail_w,
+            ));
+        }
+
+        content = content.push(vertical_space().height(Length::Fixed(34.0)));
+        scrollable(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
     fn view_home_history(&self, p: UiPalette) -> Element<'_, Message> {
         let now_secs = aether_core::tracking::current_unix_secs();
         let pad_x = self.effective_home_pad_x() as u16;
@@ -1677,8 +1776,11 @@ impl AetherApp {
             let mut list_col = Column::new().spacing(10);
             for entry in items.iter().take(200) {
                 let exists = Path::new(&entry.chapter_path).exists();
-                let when =
-                    aether_core::tracking::format_relative_timestamp(entry.read_at, now_secs);
+                let when = aether_core::tracking::format_relative_with_device(
+                    entry.read_at,
+                    now_secs,
+                    entry.device.as_deref(),
+                );
                 let badge = aether_core::extract_chapter_badge(&entry.chapter_title, 0);
                 let cover = entry
                     .thumb_file

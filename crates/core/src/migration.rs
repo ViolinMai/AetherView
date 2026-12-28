@@ -762,6 +762,7 @@ mod tests {
                 total_pages: 42,
                 completed: false,
                 updated_at: 1000,
+                device: None,
             },
         );
         tracker.folders.insert(old_key.clone(), tf);
@@ -776,6 +777,7 @@ mod tests {
             completed: false,
             read_at: 1000,
             thumb_file: None,
+            device: None,
         });
 
         let find_cfg = tmp.join("find_config.json");
@@ -859,6 +861,7 @@ mod tests {
             completed: false,
             read_at: 2000,
             thumb_file: None,
+            device: None,
         });
 
         let report = migrate_root_progress_core(

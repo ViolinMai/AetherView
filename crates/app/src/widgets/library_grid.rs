@@ -540,7 +540,7 @@ where
                             handle,
                             filter_method: iced::widget::image::FilterMethod::Linear,
                             rotation: iced::Radians(0.0),
-                            opacity: if data.is_completed { 0.56 } else { 1.0 },
+                            opacity: if data.is_completed { 0.34 } else { 1.0 },
                             snap: false,
                         },
                         cover_rect,
@@ -592,7 +592,7 @@ where
                     );
                 }
 
-                // Completed dimming veil + minimal circular checkmark pill (bottom-right)
+                // Completed dimming veil + UN-DIMMED high-contrast emerald checkmark badge
                 if data.is_completed {
                     renderer.fill_quad(
                         Quad {
@@ -604,16 +604,32 @@ where
                             },
                             shadow: Shadow::default(),
                         },
-                        Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.44)),
+                        Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.42)),
                     );
 
-                    let check_sz = 24.0;
+                    let check_sz = 30.0;
                     let check_rect = Rectangle::new(
                         Point::new(
                             cover_rect.x + cover_rect.width - check_sz - 10.0,
                             cover_rect.y + cover_rect.height - check_sz - 10.0,
                         ),
                         Size::new(check_sz, check_sz),
+                    );
+                    // Crisp dark outer ring so the checkmark pops off even bright covers
+                    renderer.fill_quad(
+                        Quad {
+                            bounds: Rectangle::new(
+                                Point::new(check_rect.x - 2.0, check_rect.y - 2.0),
+                                Size::new(check_sz + 4.0, check_sz + 4.0),
+                            ),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: ((check_sz + 4.0) * 0.5).into(),
+                            },
+                            shadow: Shadow::default(),
+                        },
+                        Background::Color(Color::from_rgb8(14, 14, 16)),
                     );
                     renderer.fill_quad(
                         Quad {
@@ -631,7 +647,7 @@ where
                         Text {
                             content: "✓".into(),
                             bounds: Size::new(check_sz, check_sz),
-                            size: iced::Pixels(13.0),
+                            size: iced::Pixels(16.0),
                             line_height: LineHeight::default(),
                             font: font_bold,
                             horizontal_alignment: Horizontal::Center,
@@ -640,7 +656,7 @@ where
                             wrapping: Wrapping::None,
                         },
                         Point::new(check_rect.center_x(), check_rect.center_y()),
-                        Color::BLACK,
+                        Color::WHITE,
                         clip_root,
                     );
                 } else if let Some(ratio) = data.progress_ratio {
@@ -847,7 +863,11 @@ where
                         wrapping: Wrapping::None,
                     },
                     Point::new(cover_rect.x, text_top + 36.0),
-                    self.text_muted,
+                    if data.is_completed {
+                        Color::from_rgb8(48, 209, 88)
+                    } else {
+                        self.text_muted
+                    },
                     clip_root,
                 );
 

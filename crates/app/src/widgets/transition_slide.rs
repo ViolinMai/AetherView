@@ -116,11 +116,19 @@ where
             let bounds = layout.bounds();
             let clip = bounds.intersection(viewport).unwrap_or(bounds);
             let offset = Vector::new(self.offset_x, self.offset_y);
+            // Inverse-translate the inner clip viewport so translated content cannot ever bleed
+            // outside the stationary right pane onto the left sidebar!
+            let inner_vp = Rectangle {
+                x: clip.x - self.offset_x,
+                y: clip.y - self.offset_y,
+                width: clip.width,
+                height: clip.height,
+            };
             renderer.with_layer(clip, |renderer| {
                 renderer.with_translation(offset, |renderer| {
-                    self.content
-                        .as_widget()
-                        .draw(tree, renderer, theme, style, layout, cursor, viewport);
+                    self.content.as_widget().draw(
+                        tree, renderer, theme, style, layout, cursor, &inner_vp,
+                    );
                 });
             });
         } else {

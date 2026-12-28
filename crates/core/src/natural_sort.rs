@@ -359,6 +359,7 @@ fn parse_number_at(tokens: &[RawToken], idx: usize) -> Option<(f64, usize)> {
 struct ParsedSemanticInfo {
     year_num: Option<f64>,
     vol_num: Option<f64>,
+    vol_range_end: Option<f64>,
     ch_num: Option<f64>,
     first_plain_num: Option<f64>,
     has_side_story: bool,
@@ -367,10 +368,23 @@ struct ParsedSemanticInfo {
     tokens: Vec<RawToken>,
 }
 
+fn is_site_tag_word(w: &str) -> bool {
+    matches!(w, "dl" | "app" | "net" | "com" | "org" | "info" | "xyz")
+}
+
+fn is_jp_vol_suffix(w: &str) -> bool {
+    w.starts_with('巻')
+}
+
+fn is_jp_ch_suffix(w: &str) -> bool {
+    w.starts_with('話')
+}
+
 fn parse_semantic_info(s: &str) -> ParsedSemanticInfo {
     let tokens = tokenize(s);
     let mut year_num = None;
     let mut vol_num = None;
+    let mut vol_range_end = None;
     let mut ch_num = None;
     let mut first_plain_num = None;
     let mut has_side_story = false;
@@ -395,6 +409,27 @@ fn parse_semantic_info(s: &str) -> ParsedSemanticInfo {
                 i += 1;
                 continue;
             }
+            // Japanese prefix `第` followed by number + `巻` (volume) or `話` (chapter), e.g. `第04巻w`
+            if w == "第" {
+                if let Some((num, consumed)) = parse_number_at(&tokens, i + 1) {
+                    if let Some(RawToken::Word(suf)) = tokens.get(i + 1 + consumed) {
+                        if is_jp_vol_suffix(suf) {
+                            if vol_num.is_none() {
+                                vol_num = Some(num);
+                            }
+                            i += 2 + consumed;
+                            continue;
+                        }
+                        if is_jp_ch_suffix(suf) {
+                            if ch_num.is_none() {
+                                ch_num = Some(num);
+                            }
+                            i += 2 + consumed;
+                            continue;
+                        }
+                    }
+                }
+            }
             if is_year_synonym(w) {
                 if let Some((num, consumed)) = parse_number_at(&tokens, i + 1) {
                     if year_num.is_none() {
@@ -408,6 +443,15 @@ fn parse_semantic_info(s: &str) -> ParsedSemanticInfo {
                 if let Some((num, consumed)) = parse_number_at(&tokens, i + 1) {
                     if vol_num.is_none() {
                         vol_num = Some(num);
+                        // Capture hyphenated volume ranges like `v01-03`, `vol 01-22`, `v05-12`
+                        if let Some(RawToken::Num { value_bits, .. }) = tokens.get(i + 1 + consumed) {
+                            let end_val = f64::from_bits(*value_bits);
+                            if end_val > num && end_val <= 999.0 {
+                                vol_range_end = Some(end_val);
+                                i += 2 + consumed;
+                                continue;
+                            }
+                        }
                     }
                     i += 1 + consumed;
                     continue;
@@ -424,8 +468,31 @@ fn parse_semantic_info(s: &str) -> ParsedSemanticInfo {
             }
         }
         if let Some((num, consumed)) = parse_number_at(&tokens, i) {
-            if first_plain_num.is_none() {
-                first_plain_num = Some(num);
+            // Skip site-tag prefixes like `13DL.APP` (e.g. `13` followed by `dl` / `app` / `net`)
+            let is_site_tag = tokens
+                .get(i + consumed)
+                .and_then(|t| match t {
+                    RawToken::Word(w) => Some(is_site_tag_word(w)),
+                    _ => None,
+                })
+                .unwrap_or(false);
+            if !is_site_tag {
+                // Also handle Japanese `<N>巻` / `<N>話` without leading `第`
+                if let Some(RawToken::Word(suf)) = tokens.get(i + consumed) {
+                    if is_jp_vol_suffix(suf) && vol_num.is_none() {
+                        vol_num = Some(num);
+                        i += consumed + 1;
+                        continue;
+                    }
+                    if is_jp_ch_suffix(suf) && ch_num.is_none() {
+                        ch_num = Some(num);
+                        i += consumed + 1;
+                        continue;
+                    }
+                }
+                if first_plain_num.is_none() {
+                    first_plain_num = Some(num);
+                }
             }
             i += consumed;
             continue;
@@ -436,6 +503,7 @@ fn parse_semantic_info(s: &str) -> ParsedSemanticInfo {
     ParsedSemanticInfo {
         year_num,
         vol_num,
+        vol_range_end,
         ch_num,
         first_plain_num,
         has_side_story,
@@ -476,6 +544,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 struct SmartSortKey {
     bucket: u8,
     primary: Option<OrdF64>,
+    vol_range_end: Option<OrdF64>,
     secondary: Option<OrdF64>,
     side_story_rank: u8,
     year_tiebreak: Option<OrdF64>,
@@ -514,6 +583,7 @@ fn build_smart_key(info: &ParsedSemanticInfo) -> SmartSortKey {
     SmartSortKey {
         bucket,
         primary: primary.map(OrdF64),
+        vol_range_end: info.vol_range_end.map(OrdF64),
         secondary: secondary.map(OrdF64),
         side_story_rank,
         year_tiebreak: info.year_num.map(OrdF64),
@@ -608,6 +678,62 @@ mod tests {
                 "Ch 10.5",
                 "Ch 11",
             ]
+        );
+    }
+
+    #[test]
+    fn test_yahari_japanese_and_volume_ranges_and_site_tags() {
+        let mut l2 = vec![
+            "13DL.APP-Yahari Seishun Comic v16-18",
+            "13DL.APP-Yahari Seishun Comic v01-03",
+            "13DL.APP-Yahari Seishun Comic v21-22",
+            "13DL.APP-Yahari Seishun Comic v01",
+            "13DL.APP-Yahari Seishun Comic v05-12",
+            "13DL.APP-Yahari Seishun Comic v04",
+            "13DL.APP-Yahari Seishun Comic v13-15",
+            "13DL.APP-Yahari Seishun Comic v13",
+            "13DL.APP-Yahari Seishun Comic v01-05",
+            "13DL.APP-Yahari Seishun Comic v02-03",
+        ];
+        l2.sort_by(|a, b| smart_chapter_cmp(a, b));
+        assert_eq!(
+            l2,
+            vec![
+                "13DL.APP-Yahari Seishun Comic v01",
+                "13DL.APP-Yahari Seishun Comic v01-03",
+                "13DL.APP-Yahari Seishun Comic v01-05",
+                "13DL.APP-Yahari Seishun Comic v02-03",
+                "13DL.APP-Yahari Seishun Comic v04",
+                "13DL.APP-Yahari Seishun Comic v05-12",
+                "13DL.APP-Yahari Seishun Comic v13",
+                "13DL.APP-Yahari Seishun Comic v13-15",
+                "13DL.APP-Yahari Seishun Comic v16-18",
+                "13DL.APP-Yahari Seishun Comic v21-22",
+            ]
+        );
+
+        let mut jp = vec![
+            "13DL.APP-[渡航×伊緒直道] やはり俺の青春ラブコメはまちがっている。@comic 第14巻w",
+            "13DL.APP-[渡航×伊緒直道] やはり俺の青春ラブコメはまちがっている。@comic 第02巻(電)",
+            "13DL.APP-Yahari Ore no Seishun Rabukome comic v03",
+            "13DL.APP-[渡航×伊緒直道] やはり俺の青春ラブコメはまちがっている。@comic 第01巻",
+        ];
+        jp.sort_by(|a, b| smart_chapter_cmp(a, b));
+        assert_eq!(
+            jp,
+            vec![
+                "13DL.APP-[渡航×伊緒直道] やはり俺の青春ラブコメはまちがっている。@comic 第01巻",
+                "13DL.APP-[渡航×伊緒直道] やはり俺の青春ラブコメはまちがっている。@comic 第02巻(電)",
+                "13DL.APP-Yahari Ore no Seishun Rabukome comic v03",
+                "13DL.APP-[渡航×伊緒直道] やはり俺の青春ラブコメはまちがっている。@comic 第14巻w",
+            ]
+        );
+        assert_eq!(
+            extract_chapter_badge(
+                "13DL.APP-[渡航×伊緒直道] やはり俺の青春ラブコメはまちがっている。@comic 第02巻(電)",
+                1
+            ),
+            "Vol 2"
         );
     }
 

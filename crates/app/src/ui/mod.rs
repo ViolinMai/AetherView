@@ -57,7 +57,7 @@ pub fn u_text_font<'a>(
     }
 }
 
-/// Sleek dark hover tooltip explaining any button, filter, or export format.
+/// Sleek solid opaque dark hover tooltip explaining any button or action (zero pixelated borders!).
 pub fn tip<'a>(
     content: impl Into<Element<'a, Message>>,
     label: impl IntoFragment<'a>,
@@ -67,21 +67,21 @@ pub fn tip<'a>(
         content,
         container(
             u_text(label)
-                .size(11)
-                .color(Color::from_rgb8(232, 238, 248)),
+                .size(12)
+                .color(Color::from_rgb8(242, 242, 247)),
         )
-        .padding([5, 9])
+        .padding([6, 11])
         .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba8(24, 24, 27, 0.96))),
+            background: Some(Background::Color(Color::from_rgb8(28, 28, 32))),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
-                width: 1.0,
-                radius: 8.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 6.0.into(),
             },
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.60),
                 offset: Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
+                blur_radius: 14.0,
             },
             ..Default::default()
         }),
@@ -1182,6 +1182,22 @@ impl AetherApp {
                     .style(srv_btn_style)
                     .on_press(Message::ClearHomeBgImage),
                 horizontal_space(),
+                button(
+                    self.txt_med(if self.config.sync_home_bg_to_web {
+                        "Sync to Web: ON"
+                    } else {
+                        "Sync to Web: OFF"
+                    })
+                    .size(11)
+                    .color(if self.config.sync_home_bg_to_web {
+                        p.accent
+                    } else {
+                        p.text_muted
+                    }),
+                )
+                .padding([6, 10])
+                .style(srv_btn_style)
+                .on_press(Message::SetSyncHomeBgToWeb(!self.config.sync_home_bg_to_web)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -1487,6 +1503,51 @@ impl AetherApp {
             );
         }
 
+        let mut hidden_col = column![
+            row![
+                icon(IconKind::Library, 15.0),
+                self.txt_med(format!("Hidden Items ({})", self.find_hidden.len()))
+                    .size(12)
+                    .color(p.text_muted),
+                horizontal_space(),
+                button(self.txt_med("Unhide All").size(11).color(p.accent))
+                    .padding([4, 9])
+                    .style(srv_btn_style)
+                    .on_press(Message::UnhideAllPaths),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6);
+        if self.find_hidden.is_empty() {
+            hidden_col = hidden_col.push(
+                self.txt("No hidden series or chapters.")
+                    .size(11)
+                    .color(p.text_muted),
+            );
+        } else {
+            let mut sorted_hid: Vec<String> = self.find_hidden.iter().cloned().collect();
+            sorted_hid.sort();
+            for hp in sorted_hid.into_iter().take(40) {
+                let pb = std::path::PathBuf::from(&hp);
+                let name = pb
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| hp.clone());
+                hidden_col = hidden_col.push(
+                    row![
+                        self.txt(name).size(11).color(p.text_primary),
+                        horizontal_space(),
+                        button(self.txt_med("Unhide").size(11).color(p.accent))
+                            .padding([4, 9])
+                            .style(srv_btn_style)
+                            .on_press(Message::UnhidePath(pb)),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+
         let modal_w = (self.window_width - 48.0).clamp(360.0, 540.0);
         let modal_body_h = (self.window_height - 170.0).clamp(260.0, 560.0);
 
@@ -1528,6 +1589,10 @@ impl AetherApp {
                             .width(Length::Fill)
                             .style(section_box_style),
                         container(mig_col)
+                            .padding(12)
+                            .width(Length::Fill)
+                            .style(section_box_style),
+                        container(hidden_col)
                             .padding(12)
                             .width(Length::Fill)
                             .style(section_box_style),
@@ -1733,6 +1798,16 @@ impl AetherApp {
                         Message::RemoveMangaWork(folder_path.clone()),
                     ));
                 }
+                let is_archived = self.is_folder_archived(folder_path);
+                items = items.push(menu_item(
+                    if is_archived {
+                        "Unarchive Series".into()
+                    } else {
+                        "Archive Series".into()
+                    },
+                    false,
+                    Message::ToggleArchiveFolder(folder_path.clone()),
+                ));
                 items = items.push(menu_item(
                     "Hide Series".into(),
                     true,
@@ -1981,12 +2056,12 @@ impl AetherApp {
                     })),
                     border: Border {
                         color: if p.is_light {
-                            Color::from_rgba(0.0, 0.0, 0.0, 0.14)
+                            Color::from_rgb8(210, 210, 216)
                         } else {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.12)
+                            Color::from_rgb8(46, 46, 52)
                         },
                         width: 1.0,
-                        radius: 12.0.into(),
+                        radius: 10.0.into(),
                     },
                     shadow: Shadow {
                         color: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
