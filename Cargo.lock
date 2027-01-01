@@ -43,10 +43,12 @@ name = "aether-core"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "directories",
  "parking_lot 0.12.5",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

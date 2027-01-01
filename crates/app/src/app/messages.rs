@@ -159,6 +159,39 @@ pub enum HomeTab {
     Archive,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArchiveSubTab {
+    #[default]
+    Series,
+    Mummified,
+}
+
+#[derive(Clone)]
+pub struct EndlessNextChapter {
+    pub library_index: usize,
+    pub path: PathBuf,
+    pub title: String,
+    pub cbz_doc: Option<aether_archive::CbzDocument>,
+    pub pdf_doc: Option<aether_pdf::PdfDocumentHandle>,
+    pub page_count: usize,
+    pub default_aspect: f32,
+    pub aspect_overrides: std::collections::BTreeMap<usize, f32>,
+    pub page_textures: std::collections::HashMap<usize, (u32, aether_gpu::CachedGpuSurface)>,
+    pub is_cbz: bool,
+}
+
+impl std::fmt::Debug for EndlessNextChapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EndlessNextChapter")
+            .field("library_index", &self.library_index)
+            .field("path", &self.path)
+            .field("title", &self.title)
+            .field("page_count", &self.page_count)
+            .field("is_cbz", &self.is_cbz)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NewChapterBatch {
     pub folder_path: PathBuf,
@@ -223,6 +256,39 @@ pub enum Message {
     ToggleHomeLibrariesExpanded,
     HomeSearchChanged(String),
     HistorySearchChanged(String),
+    HistoryPageChanged(usize),
+    HistoryFilterWorkChanged(Option<String>),
+    HistoryFilterVolumeChanged(Option<String>),
+    HistoryFilterNumberChanged(String),
+    HistoryClearFilters,
+    ToggleHistorySelectMode,
+    HistoryToggleSelectItem(String, String),
+    HistorySelectAllVisible,
+    HistoryClearSelection,
+    HistoryDeleteSelected,
+    HistoryMarkSelectedRead(bool),
+    HistoryFilterBySelectedWork,
+    ExportHistoryRequested,
+    ExportHistoryDestination(Option<PathBuf>),
+    ImportHistoryRequested,
+    ImportHistorySelected(Option<PathBuf>),
+    SetEndlessReading(bool),
+    EndlessNextChapterReady {
+        for_doc_id: u64,
+        next: Option<EndlessNextChapter>,
+    },
+    SetArchiveSubTab(ArchiveSubTab),
+    MummifyCurrentChapter,
+    MummifyFinished(Result<aether_core::MummifiedChapter, String>),
+    OpenMummifiedChapter(String),
+    DeleteMummifiedChapter(String),
+    MummifiedCoverReady {
+        id: String,
+        width: u32,
+        height: u32,
+        rgba: Bytes,
+    },
+    MummifiedCoverFailed(String),
     TogglePinFolder(PathBuf),
     ToggleArchiveFolder(PathBuf),
     UnhidePath(PathBuf),

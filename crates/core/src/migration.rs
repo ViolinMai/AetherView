@@ -778,6 +778,7 @@ mod tests {
             read_at: 1000,
             thumb_file: None,
             device: None,
+            ..Default::default()
         });
 
         let find_cfg = tmp.join("find_config.json");
@@ -862,6 +863,7 @@ mod tests {
             read_at: 2000,
             thumb_file: None,
             device: None,
+            ..Default::default()
         });
 
         let report = migrate_root_progress_core(

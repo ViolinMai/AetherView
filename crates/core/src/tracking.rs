@@ -1,10 +1,21 @@
 use crate::config::AppConfig;
 use crate::error::{AetherError, AetherResult};
+use crate::natural_sort::{extract_chapter_badge, extract_volume_and_chapter_numbers};
+use chrono::{DateTime, Datelike, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn format_unix_iso(unix_secs: u64) -> String {
+    if unix_secs == 0 {
+        return String::new();
+    }
+    DateTime::from_timestamp(unix_secs as i64, 0)
+        .map(|dt| dt.with_timezone(&Local).to_rfc3339())
+        .unwrap_or_default()
+}
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -81,6 +92,75 @@ pub struct ReadingHistoryEntry {
     pub read_at: u64,
     pub thumb_file: Option<String>,
     pub device: Option<String>,
+    // Detailed non-displayed metadata stored in JSON for richer search/archival.
+    pub read_at_iso: Option<String>,
+    pub read_date: Option<String>,
+    pub read_time: Option<String>,
+    pub read_weekday: Option<String>,
+    pub read_year: Option<i32>,
+    pub read_month: Option<u32>,
+    pub read_day: Option<u32>,
+    pub read_hour: Option<u32>,
+    pub read_minute: Option<u32>,
+    pub read_second: Option<u32>,
+    pub chapter_badge: Option<String>,
+    pub volume_number: Option<String>,
+    pub chapter_number: Option<String>,
+    pub first_read_at: Option<u64>,
+    pub first_read_at_iso: Option<String>,
+    pub read_count: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryExportEnvelope {
+    pub version: u32,
+    pub exported_at: u64,
+    pub exported_at_iso: String,
+    pub history: Vec<ReadingHistoryEntry>,
+}
+
+/// Fills rich local date/time, weekday, badge, volume, and chapter number fields inside a
+/// history entry JSON record for future searching without altering display.
+pub fn populate_history_metadata(entry: &mut ReadingHistoryEntry) {
+    if entry.read_at > 0 {
+        if let Some(dt_utc) = DateTime::from_timestamp(entry.read_at as i64, 0) {
+            let dt = dt_utc.with_timezone(&Local);
+            entry.read_at_iso = Some(dt.to_rfc3339());
+            entry.read_date = Some(dt.format("%Y-%m-%d").to_string());
+            entry.read_time = Some(dt.format("%H:%M:%S").to_string());
+            entry.read_weekday = Some(dt.format("%A").to_string());
+            entry.read_year = Some(dt.year());
+            entry.read_month = Some(dt.month());
+            entry.read_day = Some(dt.day());
+            entry.read_hour = Some(dt.hour());
+            entry.read_minute = Some(dt.minute());
+            entry.read_second = Some(dt.second());
+        }
+    }
+    if entry.first_read_at.is_none() && entry.read_at > 0 {
+        entry.first_read_at = Some(entry.read_at);
+    }
+    if entry.first_read_at_iso.is_none() {
+        if let Some(first_ts) = entry.first_read_at.filter(|&t| t > 0) {
+            let iso = format_unix_iso(first_ts);
+            if !iso.is_empty() {
+                entry.first_read_at_iso = Some(iso);
+            }
+        }
+    }
+    if entry.read_count == 0 {
+        entry.read_count = 1;
+    }
+    let title_src = if !entry.chapter_title.is_empty() {
+        entry.chapter_title.as_str()
+    } else {
+        entry.chapter_key.as_str()
+    };
+    entry.chapter_badge = Some(extract_chapter_badge(title_src, 0));
+    let (vol, ch) = extract_volume_and_chapter_numbers(title_src);
+    entry.volume_number = vol;
+    entry.chapter_number = ch;
 }
 
 /// Formats relative time followed by ` · <device>` when a device label is available.
@@ -223,6 +303,20 @@ impl LibraryTracker {
             .iter_mut()
             .find(|h| h.folder_key == folder_key && h.chapter_key == chapter_key)
         {
+            if existing.thumb_file.is_none() && thumb_file.is_some() {
+                existing.thumb_file = thumb_file;
+            }
+            // Preserve existing completed history entries untouched during re-reads unless
+            // the user explicitly marked the chapter unread first.
+            if existing.completed {
+                if existing.read_at_iso.is_none()
+                    || existing.chapter_badge.is_none()
+                    || (existing.volume_number.is_none() && existing.chapter_number.is_none())
+                {
+                    populate_history_metadata(existing);
+                }
+                return;
+            }
             existing.folder_name = folder_name;
             existing.chapter_title = chapter_title;
             existing.chapter_path = chapter_path;
@@ -230,18 +324,17 @@ impl LibraryTracker {
             if total_pages > 0 {
                 existing.total_pages = total_pages;
             }
-            existing.completed = existing.completed || completed;
+            existing.completed = completed;
             if read_at >= existing.read_at {
                 existing.read_at = read_at;
-            }
-            if thumb_file.is_some() {
-                existing.thumb_file = thumb_file;
             }
             if dev_owned.is_some() {
                 existing.device = dev_owned;
             }
+            existing.read_count = existing.read_count.saturating_add(1);
+            populate_history_metadata(existing);
         } else {
-            self.history.push(ReadingHistoryEntry {
+            let mut entry = ReadingHistoryEntry {
                 folder_key,
                 folder_name,
                 chapter_key,
@@ -253,13 +346,120 @@ impl LibraryTracker {
                 read_at,
                 thumb_file,
                 device: dev_owned,
-            });
+                first_read_at: (read_at > 0).then_some(read_at),
+                read_count: 1,
+                ..Default::default()
+            };
+            populate_history_metadata(&mut entry);
+            self.history.push(entry);
         }
 
         self.history.sort_by(|a, b| b.read_at.cmp(&a.read_at));
-        if self.history.len() > 5000 {
-            self.history.truncate(5000);
+    }
+
+    /// Removes explicitly selected `(folder_key, chapter_key)` entries from history.
+    pub fn remove_history_entries(&mut self, keys: &[(String, String)]) -> usize {
+        let before = self.history.len();
+        self.history.retain(|h| {
+            !keys
+                .iter()
+                .any(|(fk, ck)| fk == &h.folder_key && ck == &h.chapter_key)
+        });
+        before.saturating_sub(self.history.len())
+    }
+
+    /// Exports the full history with rich date/time and volume/chapter metadata to JSON.
+    pub fn export_history_json(&self) -> AetherResult<String> {
+        let now = now_unix_secs();
+        let mut hist = self.history_sorted();
+        for entry in &mut hist {
+            populate_history_metadata(entry);
         }
+        let env = HistoryExportEnvelope {
+            version: 1,
+            exported_at: now,
+            exported_at_iso: format_unix_iso(now),
+            history: hist,
+        };
+        serde_json::to_string_pretty(&env).map_err(|e| AetherError::ConfigError(e.to_string()))
+    }
+
+    /// Non-destructively imports history entries from an export envelope, full tracker JSON,
+    /// or raw array of `ReadingHistoryEntry`. Returns `(total_parsed, added_or_updated)`.
+    pub fn import_history_json(&mut self, raw: &str) -> AetherResult<(usize, usize)> {
+        let incoming: Vec<ReadingHistoryEntry> =
+            if let Ok(env) = serde_json::from_str::<HistoryExportEnvelope>(raw) {
+                env.history
+            } else if let Ok(tracker) = serde_json::from_str::<LibraryTracker>(raw) {
+                tracker.history
+            } else if let Ok(vec) = serde_json::from_str::<Vec<ReadingHistoryEntry>>(raw) {
+                vec
+            } else {
+                return Err(AetherError::ConfigError(
+                    "Invalid history JSON format".to_string(),
+                ));
+            };
+
+        let parsed = incoming.len();
+        let mut changed = 0usize;
+
+        for mut item in incoming {
+            if item.folder_key.is_empty() && item.chapter_key.is_empty() {
+                continue;
+            }
+            populate_history_metadata(&mut item);
+            if let Some(existing) = self
+                .history
+                .iter_mut()
+                .find(|h| h.folder_key == item.folder_key && h.chapter_key == item.chapter_key)
+            {
+                let mut touched = false;
+                if existing.thumb_file.is_none() && item.thumb_file.is_some() {
+                    existing.thumb_file = item.thumb_file;
+                    touched = true;
+                }
+                if existing.device.is_none() && item.device.is_some() {
+                    existing.device = item.device;
+                    touched = true;
+                }
+                if let (Some(ef), Some(itf)) = (existing.first_read_at, item.first_read_at) {
+                    if itf > 0 && itf < ef {
+                        existing.first_read_at = Some(itf);
+                        existing.first_read_at_iso = Some(format_unix_iso(itf));
+                        touched = true;
+                    }
+                } else if existing.first_read_at.is_none() && item.first_read_at.is_some() {
+                    existing.first_read_at = item.first_read_at;
+                    existing.first_read_at_iso = item.first_read_at_iso;
+                    touched = true;
+                }
+                if !existing.completed && (item.completed || item.read_at > existing.read_at) {
+                    existing.completed = existing.completed || item.completed;
+                    existing.page = item.page;
+                    if item.total_pages > 0 {
+                        existing.total_pages = item.total_pages;
+                    }
+                    if item.read_at > existing.read_at {
+                        existing.read_at = item.read_at;
+                    }
+                    populate_history_metadata(existing);
+                    touched = true;
+                }
+                if existing.read_at_iso.is_none() {
+                    populate_history_metadata(existing);
+                    touched = true;
+                }
+                if touched {
+                    changed += 1;
+                }
+            } else {
+                self.history.push(item);
+                changed += 1;
+            }
+        }
+
+        self.history.sort_by(|a, b| b.read_at.cmp(&a.read_at));
+        Ok((parsed, changed))
     }
 
     pub fn set_history_thumb(&mut self, folder_key: &str, chapter_key: &str, thumb_file: String) -> bool {
@@ -346,7 +546,15 @@ impl LibraryTracker {
 
     pub fn load_from(path: &Path) -> Self {
         if let Ok(contents) = fs::read_to_string(path) {
-            if let Ok(tracker) = serde_json::from_str::<LibraryTracker>(&contents) {
+            if let Ok(mut tracker) = serde_json::from_str::<LibraryTracker>(&contents) {
+                for entry in &mut tracker.history {
+                    if entry.read_at_iso.is_none()
+                        || entry.chapter_badge.is_none()
+                        || (entry.volume_number.is_none() && entry.chapter_number.is_none())
+                    {
+                        populate_history_metadata(entry);
+                    }
+                }
                 return tracker;
             }
         }
@@ -713,28 +921,38 @@ impl LibraryTracker {
         let completed_now = ch.completed;
         let total_now = ch.total_pages;
 
-        folder.last_chapter_key = Some(ch_key);
-        folder.last_chapter_title = entry_path
-            .file_stem()
-            .or_else(|| entry_path.file_name())
-            .map(|s| s.to_string_lossy().to_string());
-        folder.last_page = clamped_page;
-        folder.last_total_pages = total_now;
-        folder.updated_at = ts;
-        if dev_owned.is_some() {
-            folder.last_device = dev_owned.clone();
+        // If this chapter was already completed and the user didn't mark it unread,
+        // avoid corrupting its saved history timestamp/page/order on re-read.
+        if !was_completed {
+            folder.last_chapter_key = Some(ch_key.clone());
+            folder.last_chapter_title = entry_path
+                .file_stem()
+                .or_else(|| entry_path.file_name())
+                .map(|s| s.to_string_lossy().to_string());
+            folder.last_page = clamped_page;
+            folder.last_total_pages = total_now;
+            folder.updated_at = ts;
+            if dev_owned.is_some() {
+                folder.last_device = dev_owned.clone();
+            }
         }
 
-        self.upsert_history_entry_with_device(
-            dir,
-            entry_path,
-            clamped_page,
-            total_now,
-            completed_now,
-            ts,
-            None,
-            dev_owned.as_deref(),
-        );
+        let has_completed_history = self
+            .history
+            .iter()
+            .any(|h| h.folder_key == folder_key && h.chapter_key == ch_key && h.completed);
+        if !was_completed || !has_completed_history {
+            self.upsert_history_entry_with_device(
+                dir,
+                entry_path,
+                clamped_page,
+                total_now,
+                completed_now,
+                ts,
+                None,
+                dev_owned.as_deref(),
+            );
+        }
 
         !was_completed && completed_now
     }
@@ -955,5 +1173,63 @@ mod tests {
         assert_eq!(format_relative_timestamp(base - 400 * day, base), "1 year ago");
         assert_eq!(format_relative_timestamp(base - 800 * day, base), "2 years ago");
         assert_eq!(format_relative_timestamp(0, 0), "");
+    }
+
+    #[test]
+    fn history_rich_metadata_reread_preservation_and_export_import() {
+        let tmp_dir = std::env::temp_dir().join(format!("aether_hist_meta_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let ch1 = tmp_dir.join("Vol 3 Ch 12.5.cbz");
+        let ch2 = tmp_dir.join("Ch 04.cbz");
+
+        let mut tracker = LibraryTracker::default();
+        tracker.ensure_tracked_folder(&tmp_dir);
+        tracker.record_progress(&tmp_dir, &ch1, 19, 20, true);
+
+        let orig = tracker.history[0].clone();
+        assert!(orig.read_at_iso.is_some());
+        assert!(orig.read_date.as_deref().unwrap_or("").len() == 10);
+        assert!(orig.read_time.as_deref().unwrap_or("").len() == 8);
+        assert!(orig.read_weekday.is_some());
+        assert_eq!(orig.volume_number.as_deref(), Some("3"));
+        assert_eq!(orig.chapter_number.as_deref(), Some("12.5"));
+        assert_eq!(orig.first_read_at, Some(orig.read_at));
+        assert!(orig.completed);
+
+        // Re-reading an already-completed chapter must NOT overwrite its history timestamp/page
+        tracker.upsert_history_entry_with_device(
+            &tmp_dir,
+            &ch1,
+            2,
+            20,
+            false,
+            orig.read_at + 9999,
+            None,
+            Some("iPad"),
+        );
+        let after = tracker.history[0].clone();
+        assert_eq!(after.read_at, orig.read_at);
+        assert_eq!(after.page, orig.page);
+        assert!(after.completed);
+
+        // Export & import into another tracker
+        let json = tracker.export_history_json().unwrap();
+        let mut other = LibraryTracker::default();
+        other.upsert_history_entry(&tmp_dir, &ch2, 5, 10, false, orig.read_at + 10, None);
+        let (parsed, changed) = other.import_history_json(&json).unwrap();
+        assert_eq!(parsed, 1);
+        assert_eq!(changed, 1);
+        assert_eq!(other.history.len(), 2);
+
+        // Explicit removal works
+        let removed = other.remove_history_entries(&[(
+            LibraryTracker::canonical_folder_key(&tmp_dir),
+            LibraryTracker::chapter_key(&ch2),
+        )]);
+        assert_eq!(removed, 1);
+        assert_eq!(other.history.len(), 1);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

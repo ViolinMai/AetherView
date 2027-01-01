@@ -2,6 +2,7 @@ pub mod config;
 pub mod error;
 pub mod find_sync;
 pub mod migration;
+pub mod mummified;
 pub mod natural_sort;
 pub mod scheduler;
 pub mod tracking;
@@ -23,10 +24,14 @@ pub use find_sync::{
 pub use migration::{
     discover_migration_roots, migrate_root_progress, MigrationReport, MigrationRootInfo,
 };
-pub use natural_sort::{extract_chapter_badge, natural_cmp, smart_chapter_cmp};
+pub use mummified::{MummifiedChapter, MummifiedStore};
+pub use natural_sort::{
+    extract_chapter_badge, extract_volume_and_chapter_numbers, natural_cmp, smart_chapter_cmp,
+};
 pub use scheduler::{SharedScheduler, TaskPriority, TaskScheduler};
 pub use tracking::{
-    format_relative_with_device, ChapterProgress, FinishedChapterSummary, LibraryTracker,
-    ReadingHistoryEntry, ResumeSeriesItem, TrackedFolder,
+    format_relative_with_device, format_unix_iso, populate_history_metadata, ChapterProgress,
+    FinishedChapterSummary, HistoryExportEnvelope, LibraryTracker, ReadingHistoryEntry,
+    ResumeSeriesItem, TrackedFolder,
 };
 pub use types::*;

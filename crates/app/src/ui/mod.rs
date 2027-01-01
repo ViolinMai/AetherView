@@ -462,6 +462,36 @@ impl AetherApp {
                         tooltip::Position::Bottom,
                     ));
 
+                    let is_mummified = self
+                        .current_doc_path()
+                        .map(|cp| self.mummified_store.is_path_mummified(&cp))
+                        .unwrap_or(false);
+                    let mum_label = if self.mummify_in_progress {
+                        "..."
+                    } else if is_mummified {
+                        "محنّط ✓"
+                    } else {
+                        "تحنيط"
+                    };
+                    right_group = right_group.push(tip(
+                        button(
+                            u_text(mum_label)
+                                .size(11)
+                                .color(if is_mummified {
+                                    Color::from_rgb8(48, 209, 88)
+                                } else {
+                                    Color::WHITE
+                                }),
+                        )
+                        .padding([5, 9])
+                        .style(scrim_pill_button_style())
+                        .on_press_maybe(
+                            (!self.mummify_in_progress).then_some(Message::MummifyCurrentChapter),
+                        ),
+                        "تحنيط الفصل الحالي — حفظ نسخة مستقلة خارج مجلد المانجا",
+                        tooltip::Position::Bottom,
+                    ));
+
                     if self.content_type == ActiveContentType::Pdf {
                         right_group = right_group
                             .push(tip(
@@ -597,7 +627,21 @@ impl AetherApp {
             _ => 0,
         };
 
-        let center_counter: Element<'_, Message> = if self.page_jump_editing {
+        let is_endless = self.is_desktop_endless_active();
+        let center_counter: Element<'_, Message> = if is_endless {
+            let ch_lbl = self
+                .current_chapter_entry()
+                .map(|e| Self::truncate_title(&e.title, 28))
+                .unwrap_or_else(|| "Endless".into());
+            container(
+                u_text(ch_lbl)
+                    .size(11)
+                    .color(p.text_primary)
+                    .wrapping(Wrapping::None),
+            )
+            .padding([4, 10])
+            .into()
+        } else if self.page_jump_editing {
             row![
                 text_input("Page / % / +N", &self.page_jump_input)
                     .id(self.page_jump_input_id.clone())
@@ -811,6 +855,25 @@ impl AetherApp {
                     },
                     has_library: self.is_active_file_in_tracked_library()
                         && self.library_items.len() > 1,
+                    endless_mode: self.is_desktop_endless_active(),
+                    endless_next_page_count: self
+                        .endless_next
+                        .as_ref()
+                        .map(|n| n.page_count)
+                        .unwrap_or(0),
+                    endless_next_default_aspect: self
+                        .endless_next
+                        .as_ref()
+                        .map(|n| n.default_aspect)
+                        .unwrap_or(0.7),
+                    endless_next_aspect_overrides: self
+                        .endless_next
+                        .as_ref()
+                        .map(|n| &n.aspect_overrides),
+                    endless_next_textures: self
+                        .endless_next
+                        .as_ref()
+                        .map(|n| &n.page_textures),
                 })
             }
             ActiveContentType::Image => {
@@ -1612,6 +1675,74 @@ impl AetherApp {
                         .padding(12)
                         .width(Length::Fill)
                         .style(section_box_style),
+                        container(
+                            column![
+                                self.txt_med("Reading").size(12).color(p.text_muted),
+                                row![
+                                    button(
+                                        self.txt_med("Standard Chapters")
+                                            .size(12)
+                                            .width(Length::Fill)
+                                            .align_x(iced::alignment::Horizontal::Center),
+                                    )
+                                    .width(Length::Fill)
+                                    .padding([7, 6])
+                                    .style(seg_style(!self.config.endless_reading))
+                                    .on_press(Message::SetEndlessReading(false)),
+                                    button(
+                                        self.txt_med("Endless Reading")
+                                            .size(12)
+                                            .width(Length::Fill)
+                                            .align_x(iced::alignment::Horizontal::Center),
+                                    )
+                                    .width(Length::Fill)
+                                    .padding([7, 6])
+                                    .style(seg_style(self.config.endless_reading))
+                                    .on_press(Message::SetEndlessReading(true)),
+                                ]
+                                .spacing(4),
+                                self.txt("Seamlessly continues into the next chapter in the background while keeping chapters separate.")
+                                    .size(10)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(8),
+                        )
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(section_box_style),
+                        container({
+                            let mut hcol = column![
+                                self.txt_med(format!(
+                                    "History Backup ({} entries)",
+                                    self.tracker.history.len()
+                                ))
+                                .size(12)
+                                .color(p.text_muted),
+                                row![
+                                    button(self.txt_med("Export History").size(12).color(p.accent))
+                                        .padding([7, 14])
+                                        .style(srv_btn_style)
+                                        .on_press(Message::ExportHistoryRequested),
+                                    button(self.txt_med("Import History").size(12).color(p.text_primary))
+                                        .padding([7, 14])
+                                        .style(srv_btn_style)
+                                        .on_press(Message::ImportHistoryRequested),
+                                ]
+                                .spacing(8),
+                            ]
+                            .spacing(8);
+                            if let Some(note) = &self.history_io_status {
+                                hcol = hcol.push(
+                                    self.txt(note)
+                                        .size(11)
+                                        .color(Color::from_rgb8(48, 209, 88)),
+                                );
+                            }
+                            hcol
+                        })
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(section_box_style),
                         container(roots_col)
                             .padding(12)
                             .width(Length::Fill)
@@ -1716,15 +1847,31 @@ impl AetherApp {
             ..Default::default()
         });
 
-        container(modal_card)
+        let backdrop = iced::widget::opaque(
+            iced::widget::mouse_area(
+                container(row![])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
+                        ..Default::default()
+                    }),
+            )
+            .on_press(Message::ToggleSettingsModal)
+            .on_right_press(Message::ToggleSettingsModal),
+        );
+
+        let centered_card = container(iced::widget::opaque(modal_card))
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
-                ..Default::default()
-            })
+            .center_y(Length::Fill);
+
+        Stack::new()
+            .push(backdrop)
+            .push(centered_card)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into()
     }
 
@@ -2205,15 +2352,31 @@ impl AetherApp {
             ..Default::default()
         });
 
-        container(modal_card)
+        let backdrop = iced::widget::opaque(
+            iced::widget::mouse_area(
+                container(row![])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
+                        ..Default::default()
+                    }),
+            )
+            .on_press(Message::ToggleDiagnosticsModal)
+            .on_right_press(Message::ToggleDiagnosticsModal),
+        );
+
+        let centered_card = container(iced::widget::opaque(modal_card))
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
-                ..Default::default()
-            })
+            .center_y(Length::Fill);
+
+        Stack::new()
+            .push(backdrop)
+            .push(centered_card)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into()
     }
 

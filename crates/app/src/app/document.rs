@@ -67,8 +67,53 @@ pub fn quantize_dpi(target_dpi: f32) -> u32 {
 }
 
 impl AetherApp {
+    pub fn is_desktop_endless_active(&self) -> bool {
+        self.config.endless_reading
+            && self.doc_layout_mode == DocumentLayoutMode::ContinuousVertical
+            && matches!(self.content_type, ActiveContentType::Pdf | ActiveContentType::Cbz)
+            && self.is_active_file_in_tracked_library()
+    }
+
+    pub fn current_doc_path(&self) -> Option<std::path::PathBuf> {
+        match self.content_type {
+            ActiveContentType::Pdf => self.pdf_doc.as_ref().map(|d| d.path.clone()),
+            ActiveContentType::Cbz => self.cbz_doc.as_ref().map(|d| d.archive_path.clone()),
+            _ => None,
+        }
+    }
+
+    fn endless_next_total_height(&self, vp_w: f32) -> f64 {
+        if !self.is_desktop_endless_active() {
+            return 0.0;
+        }
+        let Some(next) = &self.endless_next else {
+            return 0.0;
+        };
+        let rot = self.doc_rotation_deg.rem_euclid(360);
+        let eff_asp = if rot == 90 || rot == 270 {
+            1.0 / next.default_aspect.max(0.08)
+        } else {
+            next.default_aspect.max(0.08)
+        };
+        let overrides = if rot == 90 || rot == 270 {
+            next.aspect_overrides
+                .iter()
+                .map(|(&k, &v)| (k, 1.0 / v.max(0.08)))
+                .collect()
+        } else {
+            next.aspect_overrides.clone()
+        };
+        let page_w = compute_doc_page_width(vp_w, self.doc_zoom, self.content_type == ActiveContentType::Cbz) as f64;
+        VirtualDocLayout::new(next.page_count, page_w, eff_asp, self.doc_page_gap, overrides).total_height()
+    }
+
     fn doc_max_scroll(&self, layout: &VirtualDocLayout, vp_h: f32) -> f64 {
-        let extra = if self.doc_layout_mode == DocumentLayoutMode::ContinuousVertical
+        let next_h = self.endless_next_total_height(self.doc_vp_width.max(200.0));
+        let extra = if next_h > 0.0 {
+            next_h
+        } else if self.is_desktop_endless_active() && self.next_chapter_entry().is_some() {
+            0.0
+        } else if self.doc_layout_mode == DocumentLayoutMode::ContinuousVertical
             && (self.prev_chapter_entry().is_some()
                 || self.next_chapter_entry().is_some()
                 || self.library_items.len() > 1)
@@ -78,6 +123,222 @@ impl AetherApp {
             0.0
         };
         (layout.total_height() + extra - vp_h.max(1.0) as f64).max(0.0)
+    }
+
+    pub fn check_endless_chapter_handoff(&mut self, vp_w: f32) -> Option<Task<Message>> {
+        if !self.is_desktop_endless_active() {
+            return None;
+        }
+        let next_ref = self.endless_next.as_ref()?;
+        let cur_total_h = self.build_doc_layout(vp_w).total_height();
+        if self.doc_scroll_y < cur_total_h || next_ref.page_count == 0 {
+            return None;
+        }
+
+        // 1. Mark finished chapter completed in tracker (preserving completed history rules!)
+        self.record_current_reading_progress(true, true);
+
+        // 2. Seamlessly promote the prefetched next chapter with 0.0px visual jump
+        let next = self.endless_next.take()?;
+        self.endless_next_loading_idx = None;
+        self.doc_id = self.doc_id.wrapping_add(1);
+        self.active_doc_id.store(self.doc_id, Ordering::SeqCst);
+        self.current_library_index = Some(next.library_index);
+        self.doc_inflight_pages.clear();
+        self.doc_thumbs.clear();
+        self.doc_thumb_view_map.clear();
+        self.doc_inflight_thumbs.clear();
+        self.doc_search_hits.clear();
+        self.doc_search_current = 0;
+
+        if let Some(cbz) = next.cbz_doc {
+            self.cbz_doc = Some(cbz);
+            self.pdf_doc = None;
+            self.doc_outline.clear();
+            self.content_type = ActiveContentType::Cbz;
+            self.mode = aether_core::AppMode::ComicReader;
+            self.cbz_page_index = 0;
+        } else if let Some(pdf) = next.pdf_doc {
+            self.doc_outline = pdf.outline.clone();
+            self.pdf_doc = Some(pdf);
+            self.cbz_doc = None;
+            self.content_type = ActiveContentType::Pdf;
+            self.mode = aether_core::AppMode::PdfViewer;
+            self.pdf_page_index = 0;
+            self.pdf_page_input = "1".into();
+        } else {
+            return None;
+        }
+
+        self.doc_page_textures = next.page_textures;
+        self.doc_aspect_overrides = next.aspect_overrides;
+        self.doc_scroll_y = (self.doc_scroll_y - cur_total_h).max(0.0);
+        self.doc_wheel_target_y = self
+            .doc_wheel_target_y
+            .map(|t| (t - cur_total_h).max(0.0));
+
+        let vp_h = self.doc_vp_height.max(200.0);
+        let new_layout = self.build_doc_layout(vp_w);
+        let cur = new_layout.page_at_y(self.doc_scroll_y + vp_h as f64 * 0.35);
+        self.set_current_doc_page_index(cur);
+        self.active_doc_center.store(cur, Ordering::Relaxed);
+        self.record_current_reading_progress(false, false);
+
+        Some(self.schedule_visible_doc_pages())
+    }
+
+    pub fn schedule_endless_next_prefetch(&mut self, vp_w: f32, vp_h: f32, dpi: u32) -> Option<Task<Message>> {
+        if !self.is_desktop_endless_active() {
+            return None;
+        }
+        let next_idx = self.current_library_index.map(|i| i + 1)?;
+        let entry = self.library_items.get(next_idx)?.clone();
+        if entry.kind == super::messages::LibraryItemKind::SubFolder {
+            return None;
+        }
+        if self
+            .endless_next
+            .as_ref()
+            .map(|n| n.library_index == next_idx)
+            .unwrap_or(false)
+            || self.endless_next_loading_idx == Some(next_idx)
+        {
+            return None;
+        }
+
+        let layout = self.build_doc_layout(vp_w);
+        let total = self.current_doc_page_count();
+        let cur_page = self.current_doc_page_index();
+        let near_bottom = self.doc_scroll_y + (vp_h as f64) * 2.5 >= layout.total_height()
+            || (total > 0 && cur_page + 4 >= total);
+        if !near_bottom {
+            return None;
+        }
+
+        let for_doc_id = self.doc_id;
+        let dark_mode = self.doc_dark_mode;
+        let rot = self.doc_rotation_deg.rem_euclid(360);
+        let path = entry.path.clone();
+        let title = entry.title.clone();
+        let kind = entry.kind;
+        let eng = self.image_engine.clone();
+        let active_doc_id = self.active_doc_id.clone();
+        self.endless_next_loading_idx = Some(next_idx);
+
+        Some(Task::perform(
+            async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    if active_doc_id.load(Ordering::Relaxed) != for_doc_id {
+                        return None;
+                    }
+                    let is_cbz = matches!(
+                        kind,
+                        super::messages::LibraryItemKind::Cbz
+                            | super::messages::LibraryItemKind::ImageFolder
+                    );
+                    if is_cbz {
+                        let doc = aether_archive::CbzDocument::open(&path).ok()?;
+                        let page_count = doc.page_count();
+                        if page_count == 0 {
+                            return None;
+                        }
+                        let default_aspect = doc.default_aspect;
+                        let mut aspect_overrides = std::collections::BTreeMap::new();
+                        let mut page_textures = std::collections::HashMap::new();
+                        for p in 0..page_count.min(2) {
+                            if let Ok(mut frame) = doc.decode_page(p, &eng) {
+                                if dark_mode {
+                                    let mut buf = frame.rgba_pixels.to_vec();
+                                    aether_image::apply_novel_dark_mode_rgba(
+                                        &mut buf,
+                                        frame.width,
+                                        frame.height,
+                                        &aether_image::DarkModeConfig::default(),
+                                    );
+                                    frame.rgba_pixels = bytes::Bytes::from(buf);
+                                }
+                                if frame.width > 0 && frame.height > 0 {
+                                    let asp = (frame.width as f32 / frame.height as f32).clamp(0.08, 12.0);
+                                    if (asp - default_aspect).abs() > 0.015 {
+                                        aspect_overrides.insert(p, asp);
+                                    }
+                                }
+                                let surf = GpuResourceManager::from_rgba_bytes(
+                                    frame.width,
+                                    frame.height,
+                                    frame.rgba_pixels,
+                                );
+                                page_textures.insert(p, (dpi, surf));
+                            }
+                        }
+                        Some(super::messages::EndlessNextChapter {
+                            library_index: next_idx,
+                            path,
+                            title,
+                            cbz_doc: Some(doc),
+                            pdf_doc: None,
+                            page_count,
+                            default_aspect,
+                            aspect_overrides,
+                            page_textures,
+                            is_cbz: true,
+                        })
+                    } else {
+                        let doc = aether_pdf::PdfDocumentHandle::open(&path).ok()?;
+                        let page_count = doc.page_count();
+                        if page_count == 0 {
+                            return None;
+                        }
+                        let default_aspect = doc.default_aspect;
+                        let mut aspect_overrides = std::collections::BTreeMap::new();
+                        let mut page_textures = std::collections::HashMap::new();
+                        for p in 0..page_count.min(2) {
+                            if let Ok(mut frame) = doc.render_page_surface(p, dpi, rot) {
+                                if dark_mode {
+                                    let mut buf = frame.rgba_pixels.to_vec();
+                                    aether_image::apply_novel_dark_mode_rgba(
+                                        &mut buf,
+                                        frame.width,
+                                        frame.height,
+                                        &aether_image::DarkModeConfig::default(),
+                                    );
+                                    frame.rgba_pixels = bytes::Bytes::from(buf);
+                                }
+                                if frame.width > 0 && frame.height > 0 {
+                                    let asp = (frame.width as f32 / frame.height as f32).clamp(0.08, 12.0);
+                                    if (asp - default_aspect).abs() > 0.015 {
+                                        aspect_overrides.insert(p, asp);
+                                    }
+                                }
+                                let surf = GpuResourceManager::from_rgba_bytes(
+                                    frame.width,
+                                    frame.height,
+                                    frame.rgba_pixels,
+                                );
+                                page_textures.insert(p, (dpi, surf));
+                            }
+                        }
+                        Some(super::messages::EndlessNextChapter {
+                            library_index: next_idx,
+                            path,
+                            title,
+                            cbz_doc: None,
+                            pdf_doc: Some(doc),
+                            page_count,
+                            default_aspect,
+                            aspect_overrides,
+                            page_textures,
+                            is_cbz: false,
+                        })
+                    }
+                })
+                .await
+                .ok()
+                .flatten();
+                res
+            },
+            move |next| Message::EndlessNextChapterReady { for_doc_id, next },
+        ))
     }
 
     pub fn build_doc_layout(&self, vp_w: f32) -> VirtualDocLayout {
@@ -151,6 +412,8 @@ impl AetherApp {
         self.doc_search_current = 0;
         self.doc_search_running = false;
         self.sidebar_scroll_ratio = 0.0;
+        self.endless_next = None;
+        self.endless_next_loading_idx = None;
         if let Some(tok) = self.search_cancel_token.take() {
             tok.cancel();
         }
@@ -238,6 +501,9 @@ impl AetherApp {
             let cur = layout.page_at_y(self.doc_scroll_y + vp_h as f64 * 0.35);
             self.set_current_doc_page_index(cur);
             self.active_doc_center.store(cur, Ordering::Relaxed);
+            if let Some(t) = self.check_endless_chapter_handoff(vp_w) {
+                return t;
+            }
             return self.schedule_visible_doc_pages();
         }
         Task::none()
@@ -426,6 +692,10 @@ impl AetherApp {
             self.record_current_reading_progress(false, false);
         }
 
+        if let Some(handoff_task) = self.check_endless_chapter_handoff(vp_w) {
+            return handoff_task;
+        }
+
         if lib_need_covers {
             self.schedule_library_covers_for_visible()
         } else if need_schedule {
@@ -610,6 +880,10 @@ impl AetherApp {
                     },
                 ));
             }
+        }
+
+        if let Some(prefetch_task) = self.schedule_endless_next_prefetch(vp_w, vp_h, dpi) {
+            tasks.push(prefetch_task);
         }
 
         if tasks.is_empty() {

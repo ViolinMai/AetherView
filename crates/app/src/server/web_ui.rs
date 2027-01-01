@@ -129,6 +129,27 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 .rbtn.act{background:rgba(10,132,255,.65)}
 /* Scroll Mode: ZERO squish, aspect-ratio preserved, two-phase GPU pinch! */
 .rscroll-vp{position:fixed;inset:0;height:100dvh;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;background:#000;z-index:60;touch-action:pan-y pan-x}
+.rscroll-vp.endless{scrollbar-width:none;-ms-overflow-style:none}
+.rscroll-vp.endless::-webkit-scrollbar{display:none;width:0;height:0}
+.endless-ch{width:100%;display:block}
+.filter-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+.filter-in,.filter-sel{background:#1c1c1e;color:var(--text);border:0;border-radius:10px;padding:10px 13px;font-size:14px;outline:none}
+.filter-sel{cursor:pointer;min-width:140px}
+.filter-in.sm{max-width:130px;padding:9px 11px;font-size:13px}
+.filter-in.ch{max-width:210px;padding:7px 11px;font-size:12px;border-radius:8px}
+.pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:20px;padding-top:12px}
+.pager-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pager-btn{min-width:34px;height:34px;padding:0 10px;border-radius:9px;background:#1c1c1e;font-size:13px;font-weight:600;color:var(--text)}
+.pager-btn:hover{background:var(--hover)}
+.pager-btn.on{background:var(--accent);color:#fff}
+.pager-btn:disabled{opacity:.35;cursor:default}
+.hist-row.selected{background:rgba(10,132,255,.2);outline:1.5px solid var(--accent)}
+.hist-check{width:22px;height:22px;border-radius:50%;border:1.5px solid rgba(255,255,255,.55);background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;flex-shrink:0}
+.hist-check.on{background:var(--accent);border-color:#fff}
+.sub-tabs{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
+.rset-toggle{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:10px;background:#27272b;font-size:14px;font-weight:600}
+.sw{padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700;background:#3a3a40;color:var(--muted)}
+.sw.on{background:var(--accent);color:#fff}
 .rscroll-doc{width:960px;max-width:none;min-height:100%;background:#000;padding:0;margin:0 auto;transform-origin:0 0}
 .rscroll-doc img{display:block;width:100%;height:auto;margin:0;background:#09090a;user-select:none;-webkit-user-drag:none}
 .rscroll-doc img.rscroll-img-pending{min-height:460px}
@@ -199,11 +220,15 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 <script>
 const S={
   sec:localStorage.getItem('av_sec')||'manga',
-  tab:'home', home:null, series:null, q:'', hq:'',
+  tab:'home', home:null, series:null, q:'', chQ:'',
+  hq:'', hWork:'', hVol:'', hNum:'', hPage:1, hData:null, hSelMode:false, hSelKeys:new Set(),
+  archSub:'series', mumList:[],
   gridFilter:'all',
   reader:null,
   readerAC:null,
   mode:localStorage.getItem('av_mode')||'scroll',
+  endless:localStorage.getItem('av_endless')==='1',
+  endlessChs:[], endlessLoading:false, endlessGlobalImgs:[], endlessActiveChIdx:0,
   dir:localStorage.getItem('av_dir')||'rtl',
   spreadPref:localStorage.getItem('av_spread')||'single',
   fitMode:localStorage.getItem('av_fit')||'fit',
@@ -280,7 +305,7 @@ function applyViewAnim(){
 }
 function sectionSeries(listOverride){
   const all=listOverride||((S.home&&S.home.series)||[]);
-  const archCount=((S.home&&S.home.archived)||[]).length;
+  const archCount=((S.home&&S.home.archived)||[]).length + ((S.home&&S.home.mummified_count)||0);
   const ac=$('arch-cnt'); if(ac) ac.textContent=archCount;
   const hasNovels=((S.home&&S.home.series)||[]).concat((S.home&&S.home.archived)||[]).some(s=>s.section==='novels');
   const sw=$('sec-switch');
@@ -327,8 +352,13 @@ async function go(tab,fromPop){
     if(seq!==S.navSeq) return;
     S.home=await r.json();
     S.syncVer=S.home.sync_version||0;
+    if(localStorage.getItem('av_endless')===null && typeof S.home.endless_reading==='boolean'){
+      S.endless=!!S.home.endless_reading;
+    }
     applyAccent(S.home.accent_hex);
     applyHomeBg();
+    if(tab==='history') await fetchHistory(true);
+    if(tab==='archive') await fetchMummified();
     if(S.tab===tab) render();
   }catch(_){}
 }
@@ -339,6 +369,30 @@ async function refreshHome(){
     S.syncVer=S.home.sync_version||0;
     applyAccent(S.home.accent_hex);
     applyHomeBg();
+  }catch(_){}
+}
+async function fetchHistory(keepPage){
+  if(!keepPage) S.hPage=1;
+  const qs=new URLSearchParams({
+    page:String(S.hPage||1),
+    per_page:'50',
+    q:S.hq||'',
+    work:S.hWork||'',
+    vol:S.hVol||'',
+    num:S.hNum||''
+  });
+  try{
+    const r=await fetch('/api/history?'+qs.toString());
+    if(r.ok) S.hData=await r.json();
+  }catch(_){}
+}
+async function fetchMummified(){
+  try{
+    const r=await fetch('/api/mummified');
+    if(r.ok){
+      const d=await r.json();
+      S.mumList=d.chapters||[];
+    }
   }catch(_){}
 }
 async function openSeries(id,animDir,fromPop,preserveFilter){
@@ -352,6 +406,7 @@ async function openSeries(id,animDir,fromPop,preserveFilter){
   if(seq!==S.navSeq) return;
   S.series=await r.json();
   if(!preserveFilter && !sameSeries){
+    S.chQ='';
     S.gridFilter=S.series.default_grid_filter || (S.home&&S.home.default_grid_filter) || 'all';
   }
   render();
@@ -392,7 +447,7 @@ function render(){
             <div class="hsub">${esc(it.when)}</div><div class="haccent">${pct}% · P.${it.page+1}${it.total_pages?'/'+it.total_pages:''}</div>
             <div class="bar"><i style="width:${pct}%"></i></div></div>
           </button>
-          <button class="more" onclick="event.stopPropagation();openChapterMenu('${esc(it.series_id)}','${esc(it.chapter_key)}','${esc(it.chapter_title)}',0,0)">⋯</button>
+          <button class="more" onclick="event.stopPropagation();openChapterMenu('${esc(it.series_id)}','${esc(it.chapter_key)}','${esc(it.chapter_title)}',0,0,1)">⋯</button>
         </div>`;
       }
       h+='</div></div>';
@@ -407,7 +462,7 @@ function render(){
             <div class="hmeta"><div class="htitle">${esc(it.chapter_title)}</div><div class="hsub">${esc(it.series_name)}</div>
             <div class="hsub">After ${esc(it.last_finished_title)}</div><div class="haccent">${isNovels?'Next Volume':'Next Chapter'}</div></div>
           </button>
-          <button class="more" onclick="event.stopPropagation();openChapterMenu('${esc(it.series_id)}','${esc(it.chapter_key)}','${esc(it.chapter_title)}',0,0)">⋯</button>
+          <button class="more" onclick="event.stopPropagation();openChapterMenu('${esc(it.series_id)}','${esc(it.chapter_key)}','${esc(it.chapter_title)}',0,0,0)">⋯</button>
         </div>`;
       }
       h+='</div></div>';
@@ -455,19 +510,45 @@ function render(){
     v.innerHTML=`<h1>${isNovels?'All Novels':'All Manga'}</h1>${renderSeriesGrid(secList,false)}`;
   } else if(S.tab==='archive'){
     const archList=sectionSeries(S.home.archived||[]);
-    v.innerHTML=`<h1>Archive</h1>${archList.length?renderSeriesGrid(archList,true):'<div class="empty">Archive is empty. Tap ⋯ → Archive Series on any work.</div>'}`;
+    const mumCnt=(S.mumList&&S.mumList.length)||S.home.mummified_count||0;
+    let h=`<h1>Archive</h1>
+    <div class="sub-tabs">
+      <button class="pill ${S.archSub==='series'?'on acc':''}" onclick="setArchSub('series')">Archived Series (${archList.length})</button>
+      <button class="pill ${S.archSub==='mummified'?'on acc':''}" onclick="setArchSub('mummified')">تحنيط (${mumCnt})</button>
+    </div>`;
+    if(S.archSub==='series'){
+      h+=archList.length?renderSeriesGrid(archList,true):'<div class="empty">Archive is empty. Tap ⋯ → Archive Series on any work.</div>';
+    } else {
+      if(!S.mumList||!S.mumList.length){
+        h+='<div class="empty">لا توجد فصول محنّطة بعد. افتح أي فصل ثم اضغط ⚙ → تحنيط الفصل.</div>';
+      } else {
+        h+='<div class="pgrid">'+S.mumList.map(ch=>`<div class="pcard">
+          <button style="text-align:left;width:100%" onclick="openMummifiedReader('${esc(ch.id)}')">
+            <div class="pcover-wrap"><img class="pcover" loading="lazy" src="/api/mummified/${esc(ch.id)}/cover"></div>
+            <div class="ptitle" style="margin-top:8px">${esc(ch.chapter_title)}</div>
+          </button>
+          <div class="pmeta"><span>${esc(ch.series_name)} · ${esc(fmtSz(ch.size_bytes))}</span><button class="more" onclick="openMumMenu('${esc(ch.id)}','${esc(ch.chapter_title)}')">⋯</button></div>
+        </div>`).join('')+'</div>';
+      }
+    }
+    v.innerHTML=h;
   } else if(S.tab==='search'){
     const ql=S.q.trim().toLowerCase();
     const list=secList.filter(s=>!ql||s.name.toLowerCase().includes(ql));
     v.innerHTML=`<h1>Search</h1><input id="sin" class="search-in" placeholder="Search…" value="${esc(S.q)}" oninput="S.q=this.value;renderSearchResults()"><div id="sres">${renderSeriesGrid(list,false)}</div>`;
     const inp=$('sin'); if(inp){inp.focus();inp.setSelectionRange(inp.value.length,inp.value.length);}
   } else if(S.tab==='history'){
-    v.innerHTML=`<h1>History</h1><input id="hin" class="search-in" placeholder="Search history…" value="${esc(S.hq)}" oninput="S.hq=this.value;renderHistoryList()"><div id="hlist">${buildHistoryHtml()}</div>`;
+    v.innerHTML=buildHistoryViewHtml();
   } else if(S.tab==='series' && S.series){
     const s=S.series;
     const allCh=s.chapters||[];
     const unreadChCount=allCh.filter(c=>!c.completed).length;
-    const shownCh=S.gridFilter==='unread'?allCh.filter(c=>!c.completed):allCh;
+    const chQl=S.chQ.trim().toLowerCase();
+    const shownCh=allCh.filter(c=>{
+      if(S.gridFilter==='unread' && c.completed) return false;
+      if(chQl && !(c.title.toLowerCase().includes(chQl) || (c.chapter_badge||'').toLowerCase().includes(chQl))) return false;
+      return true;
+    });
     const blurUnread=!!s.blur_unread;
     const backAction=s.parent_id?`openSeries('${esc(s.parent_id)}','left')`:`go('home')`;
     let h=`<div class="head-bar"><button class="back" onclick="${backAction}">‹</button><h1>${esc(s.name)}</h1>`;
@@ -487,59 +568,215 @@ function render(){
     h+=`<div class="sub-bar">
       <button class="pill sm ${S.gridFilter==='all'?'on':''}" onclick="setGridFilter('all')">All</button>
       <button class="pill sm ${S.gridFilter==='unread'?'on':''}" onclick="setGridFilter('unread')">Unread ${unreadChCount}</button>
-      <span class="stats">${shownCh.length} of ${allCh.length} shown · ${s.completed_count}/${s.total_chapters} read</span>
+      <input class="filter-in ch" placeholder="Filter chapters…" value="${esc(S.chQ)}" oninput="S.chQ=this.value;renderSeriesChapters()">
+      <span class="stats" id="series-stats">${shownCh.length} of ${allCh.length} shown · ${s.completed_count}/${s.total_chapters} read</span>
     </div>`;
-    if(!shownCh.length){
-      h+=`<div class="empty">${S.gridFilter==='unread'?'All chapters are read!<div><button class="pill acc" onclick="setGridFilter(\'all\')">Show All Chapters</button></div>':'No chapters found.'}</div>`;
-    } else {
-      h+='<div class="pgrid">';
-      for(const ch of shownCh){
-        const useBlur=blurUnread && !ch.completed;
-        if(ch.is_folder){
-          const cov=`/api/cover/${esc(ch.sub_series_id)}${useBlur?'?blur=1':''}`;
-          const sub=ch.sub_total>0?`${ch.sub_completed}/${ch.sub_total} read`:'Folder';
-          h+=`<div class="pcard">
-            <button style="text-align:left;width:100%" onclick="openSeries('${esc(ch.sub_series_id)}','right')">
-              <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'')}</div>
-              <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
-            </button>
-            <div class="pmeta"><span class="${ch.completed?'pmeta-done':''}">${esc(ch.completed?'✓ '+sub:sub)}</span><button class="more" onclick="openSeries('${esc(ch.sub_series_id)}','right')">›</button></div>
-          </div>`;
-          continue;
-        }
-        const cov=`/api/chapter-cover/${esc(s.id)}/${encodeURIComponent(ch.key)}${useBlur?'?blur=1':''}`;
-        const isSel=S.selKeys.has(ch.key);
-        const badge=ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'');
-        const selDot=S.selMode?`<div class="seldot ${isSel?'on':''}">${isSel?'✓':''}</div>`:'';
-        const newB=(ch.is_new&&!ch.completed)?'<div class="cbadge">NEW</div>':'';
-        const starB=ch.is_favorite?'<div class="star">★</div>':'';
-        const rawSub=[ch.chapter_badge,fmtSz(ch.size_bytes),ch.pages?ch.pages+'p':''].filter(Boolean).join(' · ')||(ch.completed?'Read':'');
-        const subHtml=ch.completed?`<span class="pmeta-done">✓ Read</span>`:`<span>${esc(rawSub)}</span>`;
-        const tapAction=S.selMode
-          ? `toggleSel('${esc(ch.key)}')`
-          : `openReader('${esc(s.id)}','${esc(ch.key)}')`;
-        h+=`<div class="pcard ${isSel?'selected':''}">
-          <button style="text-align:left;width:100%" onclick="${tapAction}">
-            <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${newB}${starB}${badge}${selDot}</div>
-            <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
-          </button>
-          <div class="pmeta">${subHtml}<button class="more" onclick="openChapterMenu('${esc(s.id)}','${esc(ch.key)}','${esc(ch.title)}',${ch.completed?1:0},${ch.is_favorite?1:0})">⋯</button></div>
-        </div>`;
-      }
-      h+='</div>';
-    }
+    h+=`<div id="series-grid-wrap">${buildSeriesChaptersHtml(s,shownCh)}</div>`;
     v.innerHTML=h;
   }
   applyViewAnim();
+}
+function buildSeriesChaptersHtml(s,shownCh){
+  const blurUnread=!!s.blur_unread;
+  if(!shownCh.length){
+    return `<div class="empty">${S.gridFilter==='unread'?'All chapters are read!<div><button class="pill acc" onclick="setGridFilter(\'all\')">Show All Chapters</button></div>':'No chapters found.'}</div>`;
+  }
+  let h='<div class="pgrid">';
+  for(const ch of shownCh){
+    const useBlur=blurUnread && !ch.completed;
+    if(ch.is_folder){
+      const cov=`/api/cover/${esc(ch.sub_series_id)}${useBlur?'?blur=1':''}`;
+      const sub=ch.sub_total>0?`${ch.sub_completed}/${ch.sub_total} read`:'Folder';
+      h+=`<div class="pcard">
+        <button style="text-align:left;width:100%" onclick="openSeries('${esc(ch.sub_series_id)}','right')">
+          <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'')}</div>
+          <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
+        </button>
+        <div class="pmeta"><span class="${ch.completed?'pmeta-done':''}">${esc(ch.completed?'✓ '+sub:sub)}</span><button class="more" onclick="openSeries('${esc(ch.sub_series_id)}','right')">›</button></div>
+      </div>`;
+      continue;
+    }
+    const cov=`/api/chapter-cover/${esc(s.id)}/${encodeURIComponent(ch.key)}${useBlur?'?blur=1':''}`;
+    const isSel=S.selKeys.has(ch.key);
+    const badge=ch.completed?'<div class="chk">✓</div>':(ch.progress>0?`<div class="pbar"><i style="width:${Math.round(ch.progress*100)}%"></i></div>`:'');
+    const selDot=S.selMode?`<div class="seldot ${isSel?'on':''}">${isSel?'✓':''}</div>`:'';
+    const newB=(ch.is_new&&!ch.completed)?'<div class="cbadge">NEW</div>':'';
+    const starB=ch.is_favorite?'<div class="star">★</div>':'';
+    const rawSub=[ch.chapter_badge,fmtSz(ch.size_bytes),ch.pages?ch.pages+'p':''].filter(Boolean).join(' · ')||(ch.completed?'Read':'');
+    const subHtml=ch.completed?`<span class="pmeta-done">✓ Read</span>`:`<span>${esc(rawSub)}</span>`;
+    const tapAction=S.selMode
+      ? `toggleSel('${esc(ch.key)}')`
+      : `openReader('${esc(s.id)}','${esc(ch.key)}')`;
+    h+=`<div class="pcard ${isSel?'selected':''}">
+      <button style="text-align:left;width:100%" onclick="${tapAction}">
+        <div class="pcover-wrap"><img class="pcover ${ch.completed?'dim':''}" loading="lazy" src="${cov}">${newB}${starB}${badge}${selDot}</div>
+        <div class="ptitle" style="margin-top:8px">${esc(ch.title)}</div>
+      </button>
+      <div class="pmeta">${subHtml}<button class="more" onclick="openChapterMenu('${esc(s.id)}','${esc(ch.key)}','${esc(ch.title)}',${ch.completed?1:0},${ch.is_favorite?1:0},${ch.progress>0&&!ch.completed?1:0})">⋯</button></div>
+    </div>`;
+  }
+  return h+'</div>';
+}
+function renderSeriesChapters(){
+  const s=S.series; if(!s) return;
+  const allCh=s.chapters||[];
+  const chQl=S.chQ.trim().toLowerCase();
+  const shownCh=allCh.filter(c=>{
+    if(S.gridFilter==='unread' && c.completed) return false;
+    if(chQl && !(c.title.toLowerCase().includes(chQl) || (c.chapter_badge||'').toLowerCase().includes(chQl))) return false;
+    return true;
+  });
+  const wrap=$('series-grid-wrap');
+  if(wrap) wrap.innerHTML=buildSeriesChaptersHtml(s,shownCh);
+  const st=$('series-stats');
+  if(st) st.textContent=`${shownCh.length} of ${allCh.length} shown · ${s.completed_count}/${s.total_chapters} read`;
 }
 function renderSearchResults(){
   const ql=S.q.trim().toLowerCase();
   const list=sectionSeries().filter(s=>!ql||s.name.toLowerCase().includes(ql));
   const el=$('sres'); if(el) el.innerHTML=renderSeriesGrid(list,false);
 }
+function setArchSub(sub){
+  S.archSub=sub;
+  if(sub==='mummified') fetchMummified().then(render);
+  else render();
+}
+function hKey(fk,ck){return fk+'\0'+ck;}
+function parseHKey(k){const i=k.indexOf('\0');return i>=0?{folder_key:k.slice(0,i),chapter_key:k.slice(i+1)}:null;}
+function toggleHistSel(fk,ck){
+  const k=hKey(fk,ck);
+  if(S.hSelKeys.has(k)) S.hSelKeys.delete(k); else S.hSelKeys.add(k);
+  render();
+}
+function histSelPage(){
+  for(const it of ((S.hData&&S.hData.items)||[])){
+    S.hSelKeys.add(hKey(it.folder_key,it.chapter_key));
+  }
+  render();
+}
+async function histFilterBySelWork(){
+  const first=[...S.hSelKeys][0];
+  if(!first) return;
+  const p=parseHKey(first);
+  const hit=((S.hData&&S.hData.items)||[]).find(it=>it.folder_key===p.folder_key&&it.chapter_key===p.chapter_key);
+  if(hit){S.hWork=hit.folder_name; S.hVol=''; await fetchHistory(false); render();}
+}
+async function histBulkMark(completed){
+  const items=[...S.hSelKeys].map(parseHKey).filter(Boolean);
+  if(!items.length) return;
+  await fetch('/api/mark-read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items,completed,device:CLIENT_DEVICE})});
+  S.hSelKeys.clear(); S.hSelMode=false;
+  await refreshHome(); await fetchHistory(true); render();
+}
+async function histBulkDelete(){
+  const items=[...S.hSelKeys].map(parseHKey).filter(Boolean);
+  if(!items.length || !confirm(`Remove ${items.length} item(s) from History?`)) return;
+  await fetch('/api/history/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})});
+  S.hSelKeys.clear();
+  await fetchHistory(true); render();
+}
+function exportHistoryWeb(){window.location.href='/api/history/export';}
+function triggerImportHistoryWeb(){
+  let inp=$('hist-import-in');
+  if(!inp){
+    inp=document.createElement('input');
+    inp.type='file'; inp.accept='.json,application/json'; inp.id='hist-import-in'; inp.style.display='none';
+    inp.onchange=async()=>{
+      const f=inp.files&&inp.files[0]; if(!f) return;
+      const txt=await f.text();
+      const r=await fetch('/api/history/import',{method:'POST',headers:{'Content-Type':'application/json'},body:txt});
+      const d=await r.json();
+      if(d&&d.ok){showToast(`Imported ${d.parsed} (${d.changed} updated)`); await fetchHistory(false); render();}
+      else showToast('Import failed');
+      inp.value='';
+    };
+    document.body.appendChild(inp);
+  }
+  inp.click();
+}
+let hFilterTimer=null;
+function scheduleHistReload(keepPage){
+  clearTimeout(hFilterTimer);
+  hFilterTimer=setTimeout(async()=>{
+    await fetchHistory(keepPage);
+    if(S.tab!=='history') return;
+    const body=$('hbody');
+    const tot=$('htotal');
+    if(body && tot){
+      const d=S.hData||{items:[],total:0,page:1,per_page:50,total_pages:1,works:[],volumes:[]};
+      tot.textContent=String(d.total||0);
+      body.innerHTML=buildHistoryBodyHtml(d);
+    } else {
+      render();
+    }
+  },180);
+}
+async function goHistPage(p){S.hPage=p; await fetchHistory(true); render(); window.scrollTo(0,0);}
+async function clearHistFilters(){S.hq=''; S.hWork=''; S.hVol=''; S.hNum=''; await fetchHistory(false); render();}
+function buildHistoryBodyHtml(d){
+  let h=`<div id="hlist">${buildHistoryHtml()}</div>`;
+  if(d.total>0){
+    const start=(d.page-1)*d.per_page+1;
+    const end=Math.min(d.total,d.page*d.per_page);
+    h+=`<div class="pager"><span style="font-size:13px;color:var(--muted)">Showing ${start}–${end} of ${d.total}</span>`;
+    if(d.total_pages>1){
+      h+=`<div class="pager-btns">`;
+      h+=`<button class="pager-btn" ${d.page>1?`onclick="goHistPage(${d.page-1})"`:'disabled'}>‹</button>`;
+      const nums=[];
+      for(let i=1;i<=d.total_pages;i++){
+        if(i===1||i===d.total_pages||Math.abs(i-d.page)<=2) nums.push(i);
+        else if(nums[nums.length-1]!==0) nums.push(0);
+      }
+      for(const n of nums){
+        if(n===0) h+=`<span style="color:var(--muted);padding:0 4px">…</span>`;
+        else h+=`<button class="pager-btn ${n===d.page?'on':''}" onclick="goHistPage(${n})">${n}</button>`;
+      }
+      h+=`<button class="pager-btn" ${d.page<d.total_pages?`onclick="goHistPage(${d.page+1})"`:'disabled'}>›</button></div>`;
+    }
+    h+=`</div>`;
+  }
+  return h;
+}
+function buildHistoryViewHtml(){
+  const d=S.hData||{items:[],total:0,page:1,per_page:50,total_pages:1,works:[],volumes:[]};
+  const hasFilters=!!(S.hq||S.hWork||S.hVol||S.hNum);
+  let h=`<div class="head-bar"><h1>History <span id="htotal" style="font-size:18px;color:var(--muted);font-weight:500">${d.total||0}</span></h1>`;
+  if(hasFilters) h+=`<button class="pill" onclick="clearHistFilters()">Clear Filters</button>`;
+  h+=`<button class="pill" onclick="exportHistoryWeb()">Export</button>`;
+  h+=`<button class="pill" onclick="triggerImportHistoryWeb()">Import</button>`;
+  h+=`<button class="pill ${S.hSelMode?'on acc':''}" onclick="S.hSelMode=!S.hSelMode;if(!S.hSelMode)S.hSelKeys.clear();render()">${S.hSelMode?'Done':'Select'}</button>`;
+  h+=`</div>`;
+
+  h+=`<div class="filter-row">
+    <input id="hin" class="filter-in" placeholder="Search history…" value="${esc(S.hq)}" oninput="S.hq=this.value;scheduleHistReload(false)" style="min-width:200px;flex:1;max-width:300px">
+    <select class="filter-sel" onchange="S.hWork=this.value;S.hVol='';fetchHistory(false).then(render)">
+      <option value="">All Works</option>
+      ${(d.works||[]).map(w=>`<option value="${esc(w)}" ${S.hWork===w?'selected':''}>${esc(w)}</option>`).join('')}
+    </select>
+    ${(d.volumes&&d.volumes.length)?`<select class="filter-sel" style="min-width:115px" onchange="S.hVol=this.value;fetchHistory(false).then(render)">
+      <option value="">All Volumes</option>
+      ${d.volumes.map(vl=>`<option value="${esc(vl)}" ${S.hVol===vl?'selected':''}>Vol ${esc(vl)}</option>`).join('')}
+    </select>`:''}
+    <input class="filter-in sm" placeholder="Ch #…" value="${esc(S.hNum)}" oninput="S.hNum=this.value;scheduleHistReload(false)">
+  </div>`;
+
+  if(S.hSelMode){
+    h+=`<div class="sub-bar" style="background:#1c1c1e;padding:10px 12px;border-radius:10px">
+      <span style="font-size:13px;font-weight:600;color:${S.hSelKeys.size?'var(--accent)':'var(--muted)'}">${S.hSelKeys.size} selected</span>
+      <button class="pill sm" onclick="histSelPage()">Select Page</button>
+      ${S.hSelKeys.size?`<button class="pill sm acc" onclick="histFilterBySelWork()">Filter by Work</button>
+      <button class="pill sm" onclick="histBulkMark(true)">Mark Read</button>
+      <button class="pill sm" onclick="histBulkMark(false)">Mark Unread</button>
+      <button class="pill sm" style="color:#ff6961" onclick="histBulkDelete()">Remove</button>
+      <button class="pill sm" onclick="S.hSelKeys.clear();render()">Clear</button>`:''}
+    </div>`;
+  }
+
+  h+=`<div id="hbody">${buildHistoryBodyHtml(d)}</div>`;
+  return h;
+}
 function buildHistoryHtml(){
-  const ql=S.hq.trim().toLowerCase();
-  const list=(S.home.history||[]).filter(it=>!ql||it.chapter_title.toLowerCase().includes(ql)||it.folder_name.toLowerCase().includes(ql));
+  const list=(S.hData&&S.hData.items)||[];
   if(!list.length) return '<div class="empty">No matching history.</div>';
   return list.map(it=>{
     const cov=it.thumb_file
@@ -550,9 +787,13 @@ function buildHistoryHtml(){
     const st=it.completed
       ? `<span class="hdone">✓ ${esc(badge)}Read</span>`
       : `<span class="haccent">${esc(badge)}${it.total_pages?Math.round(((it.page+1)/it.total_pages)*100)+'% · ':''}P.${it.page+1}</span>`;
-    const click=it.exists&&it.series_id?`onclick="openReader('${esc(it.series_id)}','${esc(it.chapter_key)}')"`:'';
+    const isSel=S.hSelKeys.has(hKey(it.folder_key,it.chapter_key));
+    const check=S.hSelMode?`<div class="hist-check ${isSel?'on':''}">${isSel?'✓':''}</div>`:'';
+    const click=S.hSelMode
+      ? `onclick="toggleHistSel('${esc(it.folder_key)}','${esc(it.chapter_key)}')"`
+      : (it.exists&&it.series_id?`onclick="openReader('${esc(it.series_id)}','${esc(it.chapter_key)}')"`:'');
     const del=it.exists?'':'<span class="tag-del">Deleted</span>';
-    return `<button class="hist-row" ${click}>${img}<div class="hmeta"><div class="htitle">${esc(it.chapter_title)}</div><div class="hsub">${esc(it.folder_name)}</div><div class="hsub">${esc(it.when)}</div></div>${st}${del}</button>`;
+    return `<button class="hist-row ${isSel?'selected':''}" ${click}>${check}${img}<div class="hmeta"><div class="htitle">${esc(it.chapter_title)}</div><div class="hsub">${esc(it.folder_name)}</div><div class="hsub">${esc(it.when)}</div></div>${st}${del}</button>`;
   }).join('');
 }
 function renderHistoryList(){const el=$('hlist');if(el)el.innerHTML=buildHistoryHtml();}
@@ -591,17 +832,34 @@ function openSeriesMenu(sid,name,isFav,isArch){
     <button class="sheet-btn" onclick="closeModal()">Cancel</button>
   </div></div>`;
 }
-function openChapterMenu(sid,ckey,title,isDone,isFav){
+function openChapterMenu(sid,ckey,title,isDone,isFav,inProg){
   $('modal-root').innerHTML=`<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet">
     <div class="sheet-title">${esc(title)}</div>
     <div class="sheet-sub">Chapter / Volume</div>
-    <button class="sheet-btn" onclick="markOne('${esc(sid)}','${esc(ckey)}',${isDone?0:1})">${isDone?'Mark as Unread':'Mark as Read'}<span>✓</span></button>
+    ${isDone?'':`<button class="sheet-btn" onclick="markOne('${esc(sid)}','${esc(ckey)}',1)">Mark as Read<span>✓</span></button>`}
+    ${(isDone||inProg)?`<button class="sheet-btn" onclick="markOne('${esc(sid)}','${esc(ckey)}',0)">Mark as Unread<span>↺</span></button>`:''}
     <button class="sheet-btn" onclick="toggleFav('${esc(sid)}','${esc(ckey)}')">${isFav?'Remove from Favorites':'Add to Favorites'}<span>★</span></button>
     <a class="sheet-btn acc" href="/api/download/${esc(sid)}/${encodeURIComponent(ckey)}" download onclick="closeModal()">Download<span>↓</span></a>
     <button class="sheet-btn" onclick="hideItem('${esc(sid)}','${esc(ckey)}')">Hide<span>◌</span></button>
     <button class="sheet-btn danger" onclick="deleteChapter('${esc(sid)}','${esc(ckey)}','${esc(title)}')">Delete<span>🗑</span></button>
     <button class="sheet-btn" onclick="closeModal()">Cancel</button>
   </div></div>`;
+}
+function openMumMenu(id,title){
+  $('modal-root').innerHTML=`<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet">
+    <div class="sheet-title">${esc(title)}</div>
+    <div class="sheet-sub">محنّط (Independent Copy)</div>
+    <button class="sheet-btn acc" onclick="closeModal();openMummifiedReader('${esc(id)}')">Read<span>›</span></button>
+    <a class="sheet-btn" href="/api/mummified/${esc(id)}/download" download onclick="closeModal()">Download<span>↓</span></a>
+    <button class="sheet-btn danger" onclick="deleteMummified('${esc(id)}','${esc(title)}')">Delete from تحنيط<span>🗑</span></button>
+    <button class="sheet-btn" onclick="closeModal()">Cancel</button>
+  </div></div>`;
+}
+async function deleteMummified(id,title){
+  if(!confirm(`Delete mummified copy "${title}"?`)) return;
+  closeModal();
+  await fetch('/api/mummified/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+  await refreshHome(); await fetchMummified(); render();
 }
 async function markOne(sid,ckey,done){
   closeModal();
@@ -652,6 +910,58 @@ async function openDownloadSheet(sid,name){
     <button class="sheet-btn" onclick="closeModal()">Close</button>
   </div></div>`;
 }
+function openReaderSettings(){
+  const r=S.reader; if(!r) return;
+  const isMum=!!r.isMummified;
+  const isMummifiedNow=!!r.is_mummified;
+  $('modal-root').innerHTML=`<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet">
+    <div class="sheet-title">Reader Settings</div>
+    <div class="sheet-sub">${esc(r.title)}</div>
+    ${!isMum?`<button class="rset-toggle" onclick="toggleEndless()"><span>Endless Reading</span><span class="sw ${S.endless?'on':''}">${S.endless?'ON':'OFF'}</span></button>`:''}
+    <button class="rset-toggle" onclick="closeModal();toggleMode()"><span>Reading Mode</span><span class="sw on">${S.mode==='scroll'?'Scroll':'Paged'}</span></button>
+    ${S.mode==='scroll'?`<button class="rset-toggle" onclick="cycleFit();openReaderSettings()"><span>Width Fit</span><span class="sw on">${S.fitMode==='fit'?'Fit':S.fitMode==='wide'?'Wide':'Full'}</span></button>`:`
+    <button class="rset-toggle" onclick="toggleDirection();openReaderSettings()"><span>Direction</span><span class="sw on">${S.dir.toUpperCase()}</span></button>
+    <button class="rset-toggle" onclick="toggleSpread();openReaderSettings()"><span>Spread</span><span class="sw on">${S.spreadPref==='single'?'1P':S.spreadPref==='spread'?'2P':'Auto'}</span></button>`}
+    ${!isMum?`<button class="sheet-btn acc" onclick="mummifyCurrentChapter()"><span>${isMummifiedNow?'تحنيط الفصل (محنّط ✓)':'تحنيط الفصل الحالي'}</span><span>𓂀</span></button>
+    <button class="sheet-btn" onclick="markCurrentChapterUnread()"><span>Mark as Unread</span><span>↺</span></button>`:''}
+    <button class="sheet-btn" onclick="openReaderHelp()"><span>Controls Guide</span><span>?</span></button>
+    <button class="sheet-btn" onclick="closeModal()">Done</button>
+  </div></div>`;
+}
+async function toggleEndless(){
+  S.endless=!S.endless;
+  localStorage.setItem('av_endless',S.endless?'1':'0');
+  try{
+    await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endless_reading:S.endless})});
+  }catch(_){}
+  showToast(S.endless?'Endless Reading ON':'Endless Reading OFF');
+  openReaderSettings();
+  if(S.reader && S.mode==='scroll') renderReader();
+}
+async function mummifyCurrentChapter(){
+  const r=S.reader; if(!r||r.isMummified) return;
+  closeModal();
+  showToast('جاري التحنيط...');
+  try{
+    const resp=await fetch('/api/mummify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:r.sid,ch_key:r.key})});
+    const d=await resp.json();
+    if(d&&d.ok){
+      r.is_mummified=true;
+      showToast('تم تحنيط الفصل ✓');
+    } else {
+      showToast('فشل التحنيط');
+    }
+  }catch(_){showToast('فشل التحنيط');}
+}
+async function markCurrentChapterUnread(){
+  const r=S.reader; if(!r||r.isMummified) return;
+  closeModal();
+  clearTimeout(progTimer);
+  r.skipProgressOnClose=true;
+  await fetch('/api/mark-read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:r.sid,ch_keys:[r.key],completed:false,device:CLIENT_DEVICE})});
+  showToast('Marked as Unread');
+  closeReader();
+}
 function openReaderHelp(){
   const isScroll=S.mode==='scroll';
   const dirLbl=S.dir==='rtl'?'Right → Left (Manga)':'Left → Right';
@@ -687,7 +997,7 @@ function openReaderHelp(){
    ===================================================================== */
 let progTimer=null, scrollHandler=null;
 function sendProgress(beacon){
-  if(!S.reader) return;
+  if(!S.reader || S.reader.isMummified || S.reader.skipProgressOnClose) return;
   const r=S.reader;
   const done=r.page_count>0 && r.page>=r.page_count-1;
   const body=JSON.stringify({series_id:r.sid,ch_key:r.key,page:r.page,total_pages:r.page_count,completed:done,device:CLIENT_DEVICE});
@@ -782,7 +1092,6 @@ function findSlotForPage(pageIdx){
 function preloadPagedNeighbors(slotIdx){
   if(!S.reader || S.mode!=='paged') return;
   const r=S.reader;
-  const enc=encodeURIComponent(r.key);
   const want=new Set();
   for(let s=slotIdx-2;s<=slotIdx+3;s++){
     if(s>=0 && s<S.slots.length){
@@ -793,7 +1102,7 @@ function preloadPagedNeighbors(slotIdx){
     if(!S.preloadImgs.has(idx)){
       const im=new Image();
       im.decoding='async';
-      im.src=pageUrl(r.sid,enc,idx);
+      im.src=readerPageUrl(r,idx);
       S.preloadImgs.set(idx,im);
     }
   }
@@ -880,16 +1189,32 @@ function animateScrollZoom(targetZoom,fx,fy,forceHFit){
   fx=(fx==null)?vw/2:fx;
   fy=(fy==null)?vh/2:fy;
   const snap=snapshotScrollAnchor(vp,sc,fx,fy);
-  const prevBase=scrollBaseWidth(vp);
+  const vpRect=vp.getBoundingClientRect();
+  const curRect=sc.getBoundingClientRect();
   if(typeof forceHFit==='boolean') S.hFit=forceHFit;
   const nextW=Math.max(180,Math.round(scrollBaseWidth(vp)*Math.max(0.45,Math.min(3.0,targetZoom))));
-  const scaleRatio=nextW/Math.max(1,snap.startW||prevBase);
+  const scaleRatio=nextW/Math.max(1,snap.startW);
+
+  // Compute exact final X & Y simultaneously so zooming out glides diagonally into Fit with ZERO snap!
+  const targetLeft=(nextW<=vw+2)
+    ? vpRect.left+(vw-nextW)/2
+    : vpRect.left-Math.max(0,Math.min(nextW-vw,snap.docX*scaleRatio-fx));
+  const scaledDocH=Math.max(0,sc.scrollHeight*scaleRatio);
+  const desiredScrollTop=snap.anchorImg
+    ? Math.max(0,(snap.anchorImg.offsetTop+snap.fracY*snap.anchorImg.offsetHeight)*scaleRatio-fy)
+    : Math.max(0,snap.docY*scaleRatio-fy);
+  const maxScrollTop=Math.max(0,scaledDocH-vh);
+  const finalScrollTop=Math.min(maxScrollTop,desiredScrollTop);
+  const targetTop=vpRect.top-finalScrollTop;
+
+  const tx=targetLeft-curRect.left;
+  const ty=targetTop-curRect.top;
 
   S.isZooming=true;
-  sc.style.transformOrigin=`${snap.docX}px ${snap.docY}px`;
+  sc.style.transformOrigin='0 0';
   sc.style.willChange='transform';
-  sc.style.transition='transform .18s cubic-bezier(.22,1,.36,1)';
-  sc.style.transform=`translate3d(0,0,0) scale(${scaleRatio})`;
+  sc.style.transition='transform .2s cubic-bezier(.22,1,.36,1)';
+  sc.style.transform=`translate3d(${tx}px,${ty}px,0) scale(${scaleRatio})`;
 
   let done=false;
   const finish=()=>{
@@ -897,7 +1222,7 @@ function animateScrollZoom(targetZoom,fx,fy,forceHFit){
     commitScrollWidth(targetZoom,snap.anchorImg,snap.fracY,snap.docX,snap.startW,fx,fy);
   };
   sc.addEventListener('transitionend',finish,{once:true});
-  setTimeout(finish,220);
+  setTimeout(finish,240);
 
   const btn=$('fit-btn');
   if(btn) btn.textContent=S.hFit?'Fit W':S.fitMode==='fit'?'Fit':S.fitMode==='wide'?'Wide':'Full';
@@ -913,12 +1238,39 @@ function toggleScrollDoubleTap(fx,fy){
   if(!vp||!sc) return;
   const vw=vp.clientWidth||window.innerWidth;
   if(Math.abs(S.scrollZoom-1)>0.06){
-    animateScrollZoom(1,fx,fy,true);
+    animateScrollZoom(1,fx,fy,false);
   } else if(!S.hFit && sc.offsetWidth<vw-16){
     animateScrollZoom(1,fx,fy,true);
   } else {
     animateScrollZoom(2.0,fx,fy,true);
   }
+}
+
+async function openMummifiedReader(id){
+  const res=await fetch(`/api/mummified/${encodeURIComponent(id)}/info`);
+  if(!res.ok){showToast('Could not open mummified chapter');return;}
+  const info=await res.json();
+  if(!S.reader){
+    S.savedScrollY=window.scrollY;
+    pushAppHistory({type:'reader',mumId:id});
+  }
+  teardownReaderListeners();
+  releaseReaderImages();
+  S.reader={sid:'__mum__',key:id,...info,page:0,isMummified:true,mumId:id};
+  S.readingPage=0;
+  S.hud=true;
+  S.hFit=false;
+  S.scrollZoom=1;
+  S.pz={scale:1,tx:0,ty:0};
+  document.documentElement.style.overflow='hidden';
+  document.body.style.overflow='hidden';
+  $('app-shell').style.display='none';
+  applyHomeBg();
+  renderReader();
+}
+function readerPageUrl(r,i){
+  if(r&&r.isMummified) return `/api/mummified/${encodeURIComponent(r.mumId)}/page/${i}`;
+  return pageUrl(r.sid,encodeURIComponent(r.key),i);
 }
 
 async function openReader(sid,key){
@@ -947,6 +1299,7 @@ function closeReader(fromPop){
   teardownReaderListeners();
   sendProgress(true);
   releaseReaderImages();
+  S.endlessChs=[]; S.endlessGlobalImgs=[]; S.endlessLoading=false; S.endlessActiveChIdx=0;
   if(S.isPseudoFs){S.isPseudoFs=false;document.body.classList.remove('pseudo-fs');}
   if(document.fullscreenElement||document.webkitFullscreenElement){
     try{(document.exitFullscreen||document.webkitExitFullscreen).call(document);}catch(_){}
@@ -960,7 +1313,14 @@ function closeReader(fromPop){
   if(!fromPop && history.state && history.state.type==='reader'){try{history.back();}catch(_){}}
   triggerViewAnim('left');
   applyHomeBg();
-  refreshHome().then(()=>{if(S.series)openSeries(S.series.id,'left',true,true);else render();});
+  refreshHome().then(async()=>{
+    if(S.series) await openSeries(S.series.id,'left',true,true);
+    else {
+      if(S.tab==='history') await fetchHistory(true);
+      if(S.tab==='archive') await fetchMummified();
+      render();
+    }
+  });
 }
 function toggleHud(){S.hud=!S.hud;document.querySelectorAll('.rhud-top,.rhud-bot').forEach(el=>el.classList.toggle('hide',!S.hud));}
 function toggleMode(){
@@ -983,11 +1343,140 @@ function toggleSpread(){
   if(S.mode==='paged') renderReader();
 }
 
+function isWebEndlessActive(){
+  return !!(S.reader && S.mode==='scroll' && S.endless && !S.reader.isMummified);
+}
+function warmEndlessWindow(centerG){
+  if(S.isZooming) return;
+  const imgs=S.endlessGlobalImgs;
+  if(!imgs||!imgs.length) return;
+  for(let i=0;i<imgs.length;i++){
+    const img=imgs[i];
+    if(!img || !img.isConnected) continue;
+    const dist=Math.abs(i-centerG);
+    if(i>=centerG-3 && i<=centerG+6){
+      if(!img.getAttribute('src') && img.dataset.src){
+        img.setAttribute('src',img.dataset.src);
+      }
+    } else if(dist>12 && img.getAttribute('src')){
+      img.src='';
+      img.removeAttribute('src');
+    }
+  }
+}
+function collapseOldEndlessChapters(activeChIdx){
+  const sc=$('rsc');
+  if(!sc) return;
+  for(let i=0;i<S.endlessChs.length;i++){
+    const ch=S.endlessChs[i];
+    if(i < activeChIdx-2 && !ch.collapsed && ch.el && ch.el.isConnected){
+      const h=ch.el.offsetHeight;
+      if(h>0){
+        ch.collapsed=true;
+        ch.collapsedH=h;
+        ch.el.querySelectorAll('img').forEach(im=>{im.src='';im.removeAttribute('src');if(S.io)S.io.unobserve(im);});
+        ch.el.innerHTML='';
+        ch.el.style.height=h+'px';
+      }
+    }
+  }
+}
+async function maybeAppendNextEndlessChapter(vp,sc,sig){
+  if(!isWebEndlessActive() || S.endlessLoading || !S.endlessChs.length) return;
+  const last=S.endlessChs[S.endlessChs.length-1];
+  if(!last.next_key) return;
+  const remain=sc.scrollHeight-(vp.scrollTop+vp.clientHeight);
+  if(remain>2500) return;
+  S.endlessLoading=true;
+  try{
+    const res=await fetch(`/api/read/${esc(last.sid)}/${encodeURIComponent(last.next_key)}/info`);
+    if(!res.ok || !isWebEndlessActive() || sig.aborted){S.endlessLoading=false;return;}
+    const info=await res.json();
+    const chIdx=S.endlessChs.length;
+    const enc=encodeURIComponent(last.next_key);
+    const sec=document.createElement('section');
+    sec.className='endless-ch';
+    sec.dataset.chIdx=String(chIdx);
+    let html='';
+    for(let i=0;i<info.page_count;i++){
+      const src=pageUrl(last.sid,enc,i);
+      html+=`<img class="rscroll-img-pending" data-ch="${chIdx}" data-i="${i}" data-src="${src}" decoding="async">`;
+    }
+    sec.innerHTML=html;
+    const eocEl=sc.querySelector('.eoc');
+    if(eocEl) sc.insertBefore(sec,eocEl);
+    else sc.appendChild(sec);
+
+    const newImgs=[...sec.querySelectorAll('img')];
+    newImgs.forEach(img=>{
+      const g=S.endlessGlobalImgs.length;
+      img.dataset.g=String(g);
+      S.endlessGlobalImgs.push(img);
+      img.addEventListener('load',()=>{
+        if(img.naturalWidth>0 && img.naturalHeight>0){
+          img.style.aspectRatio=`${img.naturalWidth} / ${img.naturalHeight}`;
+          img.classList.remove('rscroll-img-pending');
+        }
+      },{signal:sig});
+      if(S.io) S.io.observe(img);
+    });
+    S.endlessChs.push({sid:last.sid,key:last.next_key,...info,page:0,markedDone:false,collapsed:false,el:sec});
+    if(info.next_key && eocEl) eocEl.style.display='none';
+    else if(eocEl) eocEl.style.display='';
+  }catch(_){}
+  S.endlessLoading=false;
+}
+function bindEndlessScrollHandler(vp,sc,sig){
+  scrollHandler=()=>{
+    if(!S.reader || S.isZooming) return;
+    const mid=vp.scrollTop+vp.clientHeight*0.35;
+    const imgs=S.endlessGlobalImgs;
+    let bestG=-1;
+    for(let i=0;i<imgs.length;i++){
+      const im=imgs[i];
+      if(!im||!im.isConnected) continue;
+      if(im.offsetTop<=mid) bestG=i; else if(bestG>=0) break;
+    }
+    if(bestG>=0){
+      const activeIm=imgs[bestG];
+      const chIdx=Number(activeIm.dataset.ch||0);
+      const pgIdx=Number(activeIm.dataset.i||0);
+      const ch=S.endlessChs[chIdx];
+      if(ch){
+        if(chIdx>S.endlessActiveChIdx){
+          for(let k=S.endlessActiveChIdx;k<chIdx;k++){
+            const prevCh=S.endlessChs[k];
+            if(prevCh && !prevCh.markedDone){
+              prevCh.markedDone=true;
+              fetch('/api/progress',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:prevCh.sid,ch_key:prevCh.key,page:Math.max(0,prevCh.page_count-1),total_pages:prevCh.page_count,completed:true,device:CLIENT_DEVICE})});
+            }
+          }
+          S.endlessActiveChIdx=chIdx;
+          S.reader={...S.reader,key:ch.key,title:ch.title,page_count:ch.page_count,prev_key:ch.prev_key,next_key:ch.next_key,is_mummified:ch.is_mummified,page:pgIdx};
+          const tEl=document.querySelector('.rhud-title'); if(tEl) tEl.textContent=ch.title;
+          const bEl=$('rpage-lbl'); if(bEl) bEl.textContent=ch.title;
+          collapseOldEndlessChapters(chIdx);
+        }
+        if(pgIdx!==S.reader.page){
+          S.reader.page=pgIdx;
+          S.readingPage=pgIdx;
+          scheduleProgress();
+        }
+      }
+      warmEndlessWindow(bestG);
+    }
+    maybeAppendNextEndlessChapter(vp,sc,sig);
+  };
+  vp.addEventListener('scroll',scrollHandler,{passive:true,signal:sig});
+}
+
 function updatePageIndicators(p){
   const r=S.reader; if(!r) return;
   const lbl=$('rpage-lbl');
   if(lbl){
-    if(S.mode==='paged' && S.slots[S.slotIdx] && S.slots[S.slotIdx].pages.length>1){
+    if(isWebEndlessActive()){
+      lbl.textContent=r.title;
+    } else if(S.mode==='paged' && S.slots[S.slotIdx] && S.slots[S.slotIdx].pages.length>1){
       const ps=S.slots[S.slotIdx].pages;
       lbl.textContent=`${ps[0]+1}-${ps[ps.length-1]+1} / ${r.page_count}`;
     } else {
@@ -1021,15 +1510,14 @@ function onScrubPage(val){
 function slotInnerHtml(slotIdx){
   if(!S.reader || slotIdx<0 || slotIdx>=S.slots.length) return '';
   const slot=S.slots[slotIdx];
-  const enc=encodeURIComponent(S.reader.key);
   if(slot.spread){
     const cls=`rpaged-zoom spread ${S.dir==='rtl'?'rtl':''}`;
     if(slot.pages.length===2){
-      return `<div class="${cls}"><img src="${pageUrl(S.reader.sid,enc,slot.pages[0])}" decoding="async"><img src="${pageUrl(S.reader.sid,enc,slot.pages[1])}" decoding="async"></div>`;
+      return `<div class="${cls}"><img src="${readerPageUrl(S.reader,slot.pages[0])}" decoding="async"><img src="${readerPageUrl(S.reader,slot.pages[1])}" decoding="async"></div>`;
     }
-    return `<div class="${cls}"><img src="${pageUrl(S.reader.sid,enc,slot.pages[0])}" decoding="async"><div class="blank-half"></div></div>`;
+    return `<div class="${cls}"><img src="${readerPageUrl(S.reader,slot.pages[0])}" decoding="async"><div class="blank-half"></div></div>`;
   }
-  return `<div class="rpaged-zoom"><img src="${pageUrl(S.reader.sid,enc,slot.pages[0])}" decoding="async"></div>`;
+  return `<div class="rpaged-zoom"><img src="${readerPageUrl(S.reader,slot.pages[0])}" decoding="async"></div>`;
 }
 function refreshPagedTrackDom(){
   const track=$('rpaged-track');
@@ -1623,6 +2111,8 @@ function renderReader(){
   },{signal:sig});
 
   const enc=encodeURIComponent(r.key);
+  const endlessOn=isWebEndlessActive();
+  const dlHref=r.isMummified?`/api/mummified/${encodeURIComponent(r.mumId)}/download`:`/api/download/${esc(r.sid)}/${enc}`;
   const top=`<div id="rhud-top" class="rhud-top ${S.hud?'':'hide'}">
     <button class="rbtn" onclick="closeReader()">‹ Back</button>
     <div class="rhud-title">${esc(r.title)}</div>
@@ -1631,40 +2121,50 @@ function renderReader(){
       ${S.mode==='paged'?`<button class="rbtn" onclick="toggleDirection()">${S.dir.toUpperCase()}</button>`:''}
       ${S.mode==='paged'?`<button class="rbtn" onclick="toggleSpread()">${S.spreadPref==='single'?'1P':S.spreadPref==='spread'?'2P':'Auto'}</button>`:''}
       <button class="rbtn" onclick="toggleFullscreen()" title="Fullscreen">⛶</button>
-      <button class="rbtn" onclick="openReaderHelp()" title="Help">?</button>
-      <a class="rbtn" href="/api/download/${esc(r.sid)}/${enc}" download title="Download">↓</a>
+      <button class="rbtn" onclick="openReaderSettings()" title="Settings">⚙</button>
+      <a class="rbtn" href="${dlHref}" download title="Download">↓</a>
     </div>
   </div>`;
   const midExtra=S.mode==='scroll'
     ? `<button class="rbtn" id="fit-btn" onclick="cycleFit()">${S.hFit?'Fit W':S.fitMode==='fit'?'Fit':S.fitMode==='wide'?'Wide':'Full'}</button>`
     : `<div style="display:flex;gap:4px"><button class="rbtn" onclick="zoomPagedBy(1/1.25)">−</button><button class="rbtn" onclick="resetPagedZoom(true)">1×</button><button class="rbtn" onclick="zoomPagedBy(1.25)">+</button></div>`;
-  const bot=`<div id="rhud-bot" class="rhud-bot ${S.hud?'':'hide'}">
-    <input id="rscrub" class="rscrub ${S.mode==='paged'&&S.dir==='rtl'?'rtl':''}" type="range" min="0" max="${Math.max(0,r.page_count-1)}" value="${r.page}" oninput="onScrubPage(this.value)">
-    <div class="rhud-bot-row">
-      <button class="rbtn" ${r.prev_key?`onclick="openReader('${esc(r.sid)}','${esc(r.prev_key)}')"`:'disabled'}>Prev</button>
-      <span id="rpage-lbl" style="font-size:13px;color:rgba(255,255,255,.88)">${r.page+1} / ${r.page_count}</span>
-      ${midExtra}
-      <button class="rbtn" ${r.next_key?`onclick="openReader('${esc(r.sid)}','${esc(r.next_key)}')"`:'disabled'}>Next</button>
-    </div>
-  </div>`;
+  const bot=endlessOn
+    ? `<div id="rhud-bot" class="rhud-bot ${S.hud?'':'hide'}">
+        <div class="rhud-bot-row">
+          <span id="rpage-lbl" style="font-size:13px;font-weight:600;color:rgba(255,255,255,.92);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:left">${esc(r.title)}</span>
+          ${midExtra}
+        </div>
+      </div>`
+    : `<div id="rhud-bot" class="rhud-bot ${S.hud?'':'hide'}">
+        <input id="rscrub" class="rscrub ${S.mode==='paged'&&S.dir==='rtl'?'rtl':''}" type="range" min="0" max="${Math.max(0,r.page_count-1)}" value="${r.page}" oninput="onScrubPage(this.value)">
+        <div class="rhud-bot-row">
+          <button class="rbtn" ${r.prev_key?`onclick="openReader('${esc(r.sid)}','${esc(r.prev_key)}')"`:'disabled'}>Prev</button>
+          <span id="rpage-lbl" style="font-size:13px;color:rgba(255,255,255,.88)">${r.page+1} / ${r.page_count}</span>
+          ${midExtra}
+          <button class="rbtn" ${r.next_key?`onclick="openReader('${esc(r.sid)}','${esc(r.next_key)}')"`:'disabled'}>Next</button>
+        </div>
+      </div>`;
 
   if(S.mode==='scroll'){
     let imgs='';
     for(let i=0;i<r.page_count;i++){
-      const src=pageUrl(r.sid,enc,i);
+      const src=readerPageUrl(r,i);
       const eager=(i>=r.page-3 && i<=r.page+6);
-      imgs+=`<img class="rscroll-img-pending" data-i="${i}" data-src="${src}" decoding="async" ${eager?`src="${src}"`:''}>`;
+      imgs+=`<img class="rscroll-img-pending" data-ch="0" data-g="${i}" data-i="${i}" data-src="${src}" decoding="async" ${eager?`src="${src}"`:''}>`;
     }
-    const eoc=`<div class="eoc">
-      <div class="eoc-title">End of Chapter</div>
+    const eoc=`<div class="eoc" ${endlessOn&&r.next_key?'style="display:none"':''}>
+      <div class="eoc-title">${r.isMummified?'End of Mummified Chapter':'End of Chapter'}</div>
       <div class="eoc-ch">${esc(r.title)}</div>
-      <div class="eoc-btns">
+      ${r.isMummified?'':`<div class="eoc-btns">
         <button class="eoc-btn" ${r.prev_key?`onclick="openReader('${esc(r.sid)}','${esc(r.prev_key)}')"`:'disabled'}>← Previous Chapter</button>
         <button class="eoc-btn primary" ${r.next_key?`onclick="openReader('${esc(r.sid)}','${esc(r.next_key)}')"`:'disabled'}>Next Chapter →</button>
-      </div>
-      <button class="pill" style="margin-top:6px" onclick="closeReader()">Back to Series</button>
+      </div>`}
+      <button class="pill" style="margin-top:6px" onclick="closeReader()">${r.isMummified?'Back to Archive':'Back to Series'}</button>
     </div>`;
-    root.innerHTML=`${top}<div class="rscroll-vp" id="rsc-vp"><div class="rscroll-doc" id="rsc">${imgs}${eoc}</div></div>${bot}`;
+    const bodyInner=endlessOn
+      ? `<section class="endless-ch" data-ch-idx="0">${imgs}</section>${eoc}`
+      : `${imgs}${eoc}`;
+    root.innerHTML=`${top}<div class="rscroll-vp ${endlessOn?'endless':''}" id="rsc-vp"><div class="rscroll-doc" id="rsc">${bodyInner}</div></div>${bot}`;
     const vp=$('rsc-vp');
     const sc=$('rsc');
     sc.style.width=scrollBaseWidth(vp)+'px';
@@ -1687,8 +2187,8 @@ function renderReader(){
           const img=en.target;
           const idx=Number(img.dataset.i||0);
           if(en.isIntersecting){
-            if(!img.getAttribute('src')){img.setAttribute('src',img.dataset.src);}
-          } else if(img.getAttribute('src') && Math.abs(idx-r.page)>12){
+            if(!img.getAttribute('src') && img.dataset.src){img.setAttribute('src',img.dataset.src);}
+          } else if(!endlessOn && img.getAttribute('src') && Math.abs(idx-r.page)>12){
             img.src='';
             img.removeAttribute('src');
           }
@@ -1696,8 +2196,19 @@ function renderReader(){
       },{root:vp,rootMargin:'6000px 0px'});
       sc.querySelectorAll('img').forEach(img=>S.io.observe(img));
     }
-    warmScrollWindow(r.page);
     bindScrollGestures(vp,sc,r,sig);
+    if(endlessOn){
+      S.endlessChs=[{...r,markedDone:false,collapsed:false,el:sc.querySelector('section.endless-ch')}];
+      S.endlessGlobalImgs=[...sc.querySelectorAll('img')];
+      S.endlessActiveChIdx=0;
+      S.endlessLoading=false;
+      if(scrollHandler){vp.removeEventListener('scroll',scrollHandler);}
+      bindEndlessScrollHandler(vp,sc,sig);
+      warmEndlessWindow(r.page);
+      setTimeout(()=>maybeAppendNextEndlessChapter(vp,sc,sig),300);
+    } else {
+      warmScrollWindow(r.page);
+    }
 
     window.addEventListener('resize',()=>{
       if(!S.reader || S.mode!=='scroll' || S.isZooming) return;
@@ -1746,7 +2257,12 @@ async function checkSyncVersion(){
     const d=await r.json();
     if(d && d.v && S.syncVer && d.v!==S.syncVer){
       await refreshHome();
-      if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true,true); else render();
+      if(S.tab==='series'&&S.series) await openSeries(S.series.id,'',true,true);
+      else {
+        if(S.tab==='history') await fetchHistory(true);
+        if(S.tab==='archive') await fetchMummified();
+        render();
+      }
     }
   }catch(_){}
 }

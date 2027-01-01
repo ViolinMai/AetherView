@@ -204,6 +204,7 @@ pub struct AppConfig {
     pub manga_server_enabled: bool,
     pub manga_server_port: u16,
     pub manga_server_autostart: ServerAutoStart,
+    pub endless_reading: bool,
 }
 
 impl Default for AppConfig {
@@ -255,6 +256,7 @@ impl Default for AppConfig {
             manga_server_enabled: false,
             manga_server_port: 47821,
             manga_server_autostart: ServerAutoStart::Manual,
+            endless_reading: false,
         }
     }
 }

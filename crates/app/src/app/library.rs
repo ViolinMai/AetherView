@@ -1493,9 +1493,14 @@ impl AetherApp {
             ));
         }
 
-        // 3. Persistent History thumbnails (survive even after the original file is deleted!)
-        let history_entries = self.tracker.history_sorted();
-        for entry in history_entries.into_iter().take(60) {
+        // 3. Persistent History thumbnails ONLY for the current 50-item page (keeps RAM lean!)
+        let history_entries = self.filtered_history_entries();
+        let start = self.history_page.saturating_mul(50).min(history_entries.len());
+        let end = (start + 50).min(history_entries.len());
+        if self.history_covers.len() > 140 {
+            self.history_covers.clear();
+        }
+        for entry in history_entries[start..end].iter() {
             if let Some(tf) = entry.thumb_file.clone() {
                 if self.history_covers.contains_key(&tf)
                     || !self.history_inflight_covers.insert(tf.clone())
@@ -2087,6 +2092,163 @@ impl AetherApp {
             return self.load_path_command(target);
         }
         Task::none()
+    }
+    pub fn filtered_history_entries(&self) -> Vec<aether_core::ReadingHistoryEntry> {
+        let q = self.history_search_query.trim().to_lowercase();
+        let work_filter = self.history_filter_work.as_deref();
+        let vol_filter = self.history_filter_volume.as_deref();
+        let num_filter = self.history_filter_number.trim().to_lowercase();
+
+        self.tracker
+            .history_sorted()
+            .into_iter()
+            .filter(|e| {
+                if let Some(wf) = work_filter {
+                    if !wf.is_empty() && e.folder_name != wf {
+                        return false;
+                    }
+                }
+                let (ext_vol, ext_ch) =
+                    aether_core::extract_volume_and_chapter_numbers(&e.chapter_title);
+                let vol_val = e.volume_number.as_deref().or(ext_vol.as_deref());
+                let ch_val = e.chapter_number.as_deref().or(ext_ch.as_deref());
+
+                if let Some(vf) = vol_filter {
+                    if !vf.is_empty() && vol_val != Some(vf) {
+                        return false;
+                    }
+                }
+                if !num_filter.is_empty() {
+                    let match_ch = ch_val
+                        .map(|s| s.to_lowercase() == num_filter || s.to_lowercase().contains(&num_filter))
+                        .unwrap_or(false);
+                    let match_vol = vol_val
+                        .map(|s| s.to_lowercase() == num_filter)
+                        .unwrap_or(false);
+                    let match_badge = e
+                        .chapter_badge
+                        .as_deref()
+                        .map(|s| s.to_lowercase().contains(&num_filter))
+                        .unwrap_or(false);
+                    if !match_ch && !match_vol && !match_badge {
+                        return false;
+                    }
+                }
+                if !q.is_empty() {
+                    let ok = e.chapter_title.to_lowercase().contains(&q)
+                        || e.folder_name.to_lowercase().contains(&q)
+                        || e.read_date
+                            .as_deref()
+                            .map(|d| d.to_lowercase().contains(&q))
+                            .unwrap_or(false)
+                        || e.chapter_badge
+                            .as_deref()
+                            .map(|b| b.to_lowercase().contains(&q))
+                            .unwrap_or(false);
+                    if !ok {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect()
+    }
+
+    pub fn history_filter_options(&self) -> (Vec<String>, Vec<String>) {
+        let mut works_set = std::collections::BTreeSet::new();
+        let mut vols_set = std::collections::BTreeSet::new();
+        let wf = self.history_filter_work.as_deref();
+
+        for e in &self.tracker.history {
+            if !e.folder_name.is_empty() {
+                works_set.insert(e.folder_name.clone());
+            }
+            if wf.map(|w| w.is_empty() || w == e.folder_name).unwrap_or(true) {
+                let (ext_vol, _) =
+                    aether_core::extract_volume_and_chapter_numbers(&e.chapter_title);
+                if let Some(v) = e.volume_number.as_deref().or(ext_vol.as_deref()) {
+                    vols_set.insert(v.to_string());
+                }
+            }
+        }
+        let mut works: Vec<String> = works_set.into_iter().collect();
+        works.sort_by(|a, b| natural_cmp(a, b));
+        let mut vols: Vec<String> = vols_set.into_iter().collect();
+        vols.sort_by(|a, b| natural_cmp(a, b));
+        (works, vols)
+    }
+
+    pub fn schedule_mummified_covers(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let thumbs_dir = aether_core::MummifiedStore::thumbs_dir();
+        for ch in &self.mummified_store.chapters {
+            if self.mummified_covers.contains_key(&ch.id)
+                || !self.mummified_inflight_covers.insert(ch.id.clone())
+            {
+                continue;
+            }
+            let id = ch.id.clone();
+            let thumb_path = ch.thumb_file.as_ref().map(|tf| thumbs_dir.join(tf));
+            let stored_path = PathBuf::from(&ch.stored_path);
+            let img_eng = self.image_engine.clone();
+            let sem = self.library_cover_semaphore.clone();
+            tasks.push(Task::perform(
+                async move {
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return (id, None);
+                    };
+                    let res = tokio::task::spawn_blocking(move || {
+                        if let Some(tp) = thumb_path.filter(|p| p.is_file()) {
+                            let img = image::open(tp).ok()?.to_rgba8();
+                            let (w, h) = img.dimensions();
+                            let (_, _, prepared) = aether_image::prepare_card_cover_rgba(
+                                w,
+                                h,
+                                img.as_raw(),
+                                172,
+                                248,
+                                16.0,
+                                false,
+                                [20, 20, 22],
+                            );
+                            return Some((172, 248, prepared));
+                        }
+                        let kind = library_item_kind_for_path(&stored_path)?;
+                        let (sw, sh, raw) =
+                            decode_library_cover_cached(&stored_path, kind, &img_eng)?;
+                        let (_, _, prepared) = aether_image::prepare_card_cover_rgba(
+                            sw,
+                            sh,
+                            &raw,
+                            172,
+                            248,
+                            16.0,
+                            false,
+                            [20, 20, 22],
+                        );
+                        Some((172, 248, prepared))
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    (id, res)
+                },
+                |(id, opt)| match opt {
+                    Some((width, height, rgba)) => Message::MummifiedCoverReady {
+                        id,
+                        width,
+                        height,
+                        rgba,
+                    },
+                    None => Message::MummifiedCoverFailed(id),
+                },
+            ));
+        }
+        if tasks.is_empty() {
+            Task::none()
+        } else {
+            Task::batch(tasks)
+        }
     }
 }
 

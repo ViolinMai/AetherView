@@ -614,6 +614,20 @@ fn format_clean_num(val: f64) -> String {
     }
 }
 
+/// Extracts `(volume_number, chapter_number)` display strings from a title/filename.
+/// When a volume number is present without an explicit chapter number, chapter number is `None`
+/// so volumes aren't mislabeled as chapters when filtering.
+pub fn extract_volume_and_chapter_numbers(title: &str) -> (Option<String>, Option<String>) {
+    let info = parse_semantic_info(title);
+    let vol = info.vol_num.map(format_clean_num);
+    let ch = if info.vol_num.is_some() {
+        info.ch_num.map(format_clean_num)
+    } else {
+        info.ch_num.or(info.first_plain_num).map(format_clean_num)
+    };
+    (vol, ch)
+}
+
 /// Extracts a concise chapter/volume display badge from a filename or title, supporting
 /// Arabic ordinals, glued Arabic keywords, decimal chapters/volumes, and side-story markers.
 pub fn extract_chapter_badge(title: &str, fallback_one_based: usize) -> String {

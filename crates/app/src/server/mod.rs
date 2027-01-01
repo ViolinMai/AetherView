@@ -701,7 +701,7 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
             let kl = k.trim().to_ascii_lowercase();
             let vt = v.trim();
             if kl == "content-length" {
-                content_len = vt.parse::<usize>().unwrap_or(0).min(1024 * 1024);
+                content_len = vt.parse::<usize>().unwrap_or(0).min(16 * 1024 * 1024);
             } else if kl == "range" {
                 range_hdr = Some(vt.to_string());
             } else if kl == "user-agent" {
@@ -744,6 +744,53 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
     if method == "GET" && path_only == "/api/sync-version" {
         let v = compute_sync_version();
         write_json(&mut stream, "200 OK", &json!({ "v": v })).await;
+        return;
+    }
+
+    if method == "GET" && path_only == "/api/history" {
+        let st = state.clone();
+        let q = query.clone();
+        let payload = tokio::task::spawn_blocking(move || build_history_json(&q, &st))
+            .await
+            .unwrap_or_else(|_| json!({}));
+        write_json(&mut stream, "200 OK", &payload).await;
+        return;
+    }
+
+    if method == "GET" && path_only == "/api/history/export" {
+        let res = tokio::task::spawn_blocking(|| {
+            let tracker = LibraryTracker::load();
+            tracker.export_history_json().ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(json_str) = res {
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json_str.as_bytes(),
+                &[
+                    ("Cache-Control", "no-store".into()),
+                    (
+                        "Content-Disposition",
+                        "attachment; filename=\"aetherview_history.json\"".into(),
+                    ),
+                ],
+            )
+            .await;
+        } else {
+            write_json(&mut stream, "500 Internal Server Error", &json!({"ok": false})).await;
+        }
+        return;
+    }
+
+    if method == "GET" && path_only == "/api/mummified" {
+        let payload = tokio::task::spawn_blocking(build_mummified_list_json)
+            .await
+            .unwrap_or_else(|_| json!({ "chapters": [] }));
+        write_json(&mut stream, "200 OK", &payload).await;
         return;
     }
 
@@ -817,6 +864,43 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
             }
             "/api/delete" => {
                 let ok = tokio::task::spawn_blocking(move || handle_delete_post(&body, &st))
+                    .await
+                    .unwrap_or(false);
+                Some((ok, json!({"ok": ok})))
+            }
+            "/api/history/import" => {
+                let res = tokio::task::spawn_blocking(move || handle_history_import_post(&body, &st))
+                    .await
+                    .ok()
+                    .flatten();
+                Some(match res {
+                    Some((parsed, changed)) => (true, json!({"ok": true, "parsed": parsed, "changed": changed})),
+                    None => (false, json!({"ok": false})),
+                })
+            }
+            "/api/history/delete" => {
+                let removed = tokio::task::spawn_blocking(move || handle_history_delete_post(&body, &st))
+                    .await
+                    .unwrap_or(0);
+                Some((true, json!({"ok": true, "removed": removed})))
+            }
+            "/api/settings" => {
+                let ok = tokio::task::spawn_blocking(move || handle_settings_post(&body, &st))
+                    .await
+                    .unwrap_or(false);
+                Some((ok, json!({"ok": ok})))
+            }
+            "/api/mummify" => {
+                let res = tokio::task::spawn_blocking(move || handle_mummify_post(&body, &st))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                Some(match res {
+                    Ok(ch) => (true, json!({"ok": true, "chapter": ch})),
+                    Err(e) => (false, json!({"ok": false, "error": e})),
+                })
+            }
+            "/api/mummified/delete" => {
+                let ok = tokio::task::spawn_blocking(move || handle_mummified_delete_post(&body, &st))
                     .await
                     .unwrap_or(false);
                 Some((ok, json!({"ok": ok})))
@@ -959,6 +1043,145 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                     write_response(&mut stream, "404 Not Found", "text/plain", b"not found", &[])
                         .await;
                 }
+                return;
+            }
+        }
+
+        if let Some(rest) = path_only.strip_prefix("/api/mummified/") {
+            let segs: Vec<&str> = rest.split('/').collect();
+            if segs.len() == 2 && segs[1] == "cover" {
+                let id = percent_decode(segs[0]);
+                let st = state.clone();
+                let bytes = tokio::task::spawn_blocking(move || render_mummified_cover_jpeg(&id, &st))
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(data) = bytes {
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "image/jpeg",
+                        &data,
+                        &[("Cache-Control", "public, max-age=86400".into())],
+                    )
+                    .await;
+                } else {
+                    write_response(&mut stream, "404 Not Found", "text/plain", b"not found", &[]).await;
+                }
+                return;
+            }
+            if segs.len() == 2 && segs[1] == "info" {
+                let id = percent_decode(segs[0]);
+                let val = tokio::task::spawn_blocking(move || build_mummified_read_info_json(&id))
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(v) = val {
+                    write_json(&mut stream, "200 OK", &v).await;
+                } else {
+                    write_json(&mut stream, "404 Not Found", &json!({"error": "not found"})).await;
+                }
+                return;
+            }
+            if segs.len() == 3 && segs[1] == "page" {
+                let id = percent_decode(segs[0]);
+                let Ok(page_idx) = segs[2].parse::<usize>() else {
+                    write_response(&mut stream, "400 Bad Request", "text/plain", b"bad page", &[]).await;
+                    return;
+                };
+                let dark_mode = query
+                    .get("dark")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+                let st_clone = state.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    serve_mummified_page(&id, page_idx, dark_mode, &st_clone)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some((ctype, data)) = res {
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        ctype,
+                        &data,
+                        &[("Cache-Control", "public, max-age=3600".into())],
+                    )
+                    .await;
+                } else {
+                    write_response(&mut stream, "404 Not Found", "text/plain", b"not found", &[]).await;
+                }
+                return;
+            }
+            if segs.len() == 2 && segs[1] == "download" {
+                let id = percent_decode(segs[0]);
+                let file_opt = tokio::task::spawn_blocking(move || {
+                    let store = aether_core::MummifiedStore::load();
+                    let ch = store.find_by_id(&id)?.clone();
+                    let fp = PathBuf::from(&ch.stored_path);
+                    if !fp.exists() {
+                        return None;
+                    }
+                    if fp.is_dir() {
+                        let tmp_cbz = std::env::temp_dir().join(format!(
+                            "aether_mum_{}_{}.cbz",
+                            std::process::id(),
+                            current_unix_secs()
+                        ));
+                        let f = fs::File::create(&tmp_cbz).ok()?;
+                        let mut zw = zip::ZipWriter::new(f);
+                        let opts = zip::write::SimpleFileOptions::default()
+                            .compression_method(zip::CompressionMethod::Stored);
+                        let mut imgs: Vec<(String, PathBuf)> = fs::read_dir(&fp)
+                            .ok()?
+                            .filter_map(Result::ok)
+                            .filter_map(|e| {
+                                let p = e.path();
+                                if !p.is_file() || !aether_image::FormatRegistry::is_supported_image_extension(&p) {
+                                    return None;
+                                }
+                                let n = e.file_name().to_string_lossy().to_string();
+                                if n.starts_with('.') { return None; }
+                                Some((n, p))
+                            })
+                            .collect();
+                        imgs.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+                        let mut buf = vec![0u8; 64 * 1024];
+                        for (name, p) in imgs {
+                            if zw.start_file(&name, opts).is_err() { continue; }
+                            if let Ok(mut src) = fs::File::open(&p) {
+                                loop {
+                                    match src.read(&mut buf) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => {
+                                            if zw.write_all(&buf[..n]).is_err() { break; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        zw.finish().ok()?;
+                        return Some((tmp_cbz, format!("{}.cbz", ch.chapter_key), true));
+                    }
+                    Some((fp, ch.chapter_key, false))
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some((fp, fname, cleanup)) = file_opt {
+                    let ctype = if fname.to_ascii_lowercase().ends_with(".pdf") {
+                        "application/pdf"
+                    } else {
+                        "application/vnd.comicbook+zip"
+                    };
+                    stream_download_file(&mut stream, &fp, &fname, ctype, range_hdr.as_deref()).await;
+                    if cleanup {
+                        let _ = fs::remove_file(&fp);
+                    }
+                    return;
+                }
+                write_response(&mut stream, "404 Not Found", "text/plain", b"not found", &[]).await;
                 return;
             }
         }
@@ -1183,6 +1406,7 @@ fn compute_sync_version() -> u64 {
         Some(LibraryTracker::storage_path()),
         aether_core::find_progress_file(),
         Some(AppConfig::config_file_path()),
+        Some(aether_core::MummifiedStore::index_path()),
     ]
     .into_iter()
     .flatten()
@@ -1430,30 +1654,8 @@ fn build_home_json(state: &ServerState) -> Value {
     next_up_items.sort_by(|a, b| b.0.cmp(&a.0));
     new_chapter_items.sort_by(|a, b| b.0.cmp(&a.0));
 
-    let history: Vec<Value> = snap
-        .tracker
-        .history_sorted()
-        .into_iter()
-        .take(200)
-        .map(|h| {
-            let exists = Path::new(&h.chapter_path).exists();
-            let sid = id_by_key.get(&h.folder_key).cloned().unwrap_or_default();
-            json!({
-                "series_id": sid,
-                "folder_name": h.folder_name,
-                "chapter_key": h.chapter_key,
-                "chapter_title": h.chapter_title,
-                "chapter_badge": extract_chapter_badge(&h.chapter_title, 0),
-                "page": h.page,
-                "total_pages": h.total_pages,
-                "completed": h.completed,
-                "device": h.device,
-                "when": aether_core::format_relative_with_device(h.read_at, now, h.device.as_deref()),
-                "thumb_file": h.thumb_file,
-                "exists": exists,
-            })
-        })
-        .collect();
+    let history_count = snap.tracker.history.len();
+    let mummified_count = aether_core::MummifiedStore::load().chapters.len();
 
     let bg_enabled = snap.cfg.sync_home_bg_to_web
         && snap
@@ -1475,6 +1677,7 @@ fn build_home_json(state: &ServerState) -> Value {
 
     json!({
         "accent_hex": accent_hex,
+        "endless_reading": snap.cfg.endless_reading,
         "default_grid_filter": match snap.cfg.default_grid_filter {
             aether_core::DefaultGridFilter::All => "all",
             aether_core::DefaultGridFilter::Unread => "unread",
@@ -1487,8 +1690,266 @@ fn build_home_json(state: &ServerState) -> Value {
         "series": series_json,
         "archived": archived_json,
         "favorite_chapters": fav_chapters_json,
-        "history": history,
+        "history_count": history_count,
+        "mummified_count": mummified_count,
     })
+}
+
+fn build_history_json(query: &HashMap<String, String>, state: &ServerState) -> Value {
+    let now = current_unix_secs();
+    let snap = state.snapshot();
+    let mut id_by_key: HashMap<String, String> = HashMap::new();
+    for (sid, (dir, _)) in &snap.all_folders {
+        id_by_key.insert(LibraryTracker::canonical_folder_key(dir), sid.clone());
+    }
+
+    let page = query
+        .get("page")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let per_page = query
+        .get("per_page")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(50)
+        .clamp(1, 100);
+    let q_lower = query
+        .get("q")
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let work_filter = query
+        .get("work")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let vol_filter = query
+        .get("vol")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let num_filter = query
+        .get("num")
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+
+    let all_hist = snap.tracker.history_sorted();
+    let mut works_set = std::collections::BTreeSet::new();
+    let mut vols_set = std::collections::BTreeSet::new();
+    for h in &all_hist {
+        if !h.folder_name.is_empty() {
+            works_set.insert(h.folder_name.clone());
+        }
+        if work_filter.map(|w| w == h.folder_name).unwrap_or(true) {
+            let (ev, _) = aether_core::extract_volume_and_chapter_numbers(&h.chapter_title);
+            if let Some(v) = h.volume_number.as_deref().or(ev.as_deref()) {
+                vols_set.insert(v.to_string());
+            }
+        }
+    }
+    let mut works: Vec<String> = works_set.into_iter().collect();
+    works.sort_by(|a, b| natural_cmp(a, b));
+    let mut volumes: Vec<String> = vols_set.into_iter().collect();
+    volumes.sort_by(|a, b| natural_cmp(a, b));
+
+    let filtered: Vec<_> = all_hist
+        .into_iter()
+        .filter(|h| {
+            if let Some(wf) = work_filter {
+                if h.folder_name != wf {
+                    return false;
+                }
+            }
+            let (ev, ec) = aether_core::extract_volume_and_chapter_numbers(&h.chapter_title);
+            let vol_val = h.volume_number.as_deref().or(ev.as_deref());
+            let ch_val = h.chapter_number.as_deref().or(ec.as_deref());
+            if let Some(vf) = vol_filter {
+                if vol_val != Some(vf) {
+                    return false;
+                }
+            }
+            if !num_filter.is_empty() {
+                let m_ch = ch_val
+                    .map(|s| s.to_lowercase() == num_filter || s.to_lowercase().contains(&num_filter))
+                    .unwrap_or(false);
+                let m_vol = vol_val.map(|s| s.to_lowercase() == num_filter).unwrap_or(false);
+                let m_badge = h
+                    .chapter_badge
+                    .as_deref()
+                    .map(|s| s.to_lowercase().contains(&num_filter))
+                    .unwrap_or(false);
+                if !m_ch && !m_vol && !m_badge {
+                    return false;
+                }
+            }
+            if !q_lower.is_empty() {
+                let ok = h.chapter_title.to_lowercase().contains(&q_lower)
+                    || h.folder_name.to_lowercase().contains(&q_lower)
+                    || h.read_date
+                        .as_deref()
+                        .map(|d| d.to_lowercase().contains(&q_lower))
+                        .unwrap_or(false)
+                    || h.chapter_badge
+                        .as_deref()
+                        .map(|b| b.to_lowercase().contains(&q_lower))
+                        .unwrap_or(false);
+                if !ok {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let total = filtered.len();
+    let total_pages = ((total + per_page - 1) / per_page).max(1);
+    let clamped_page = page.min(total_pages);
+    let start = (clamped_page - 1) * per_page;
+    let end = (start + per_page).min(total);
+
+    let items: Vec<Value> = filtered[start..end]
+        .iter()
+        .map(|h| {
+            let exists = Path::new(&h.chapter_path).exists();
+            let sid = id_by_key.get(&h.folder_key).cloned().unwrap_or_default();
+            json!({
+                "series_id": sid,
+                "folder_key": h.folder_key,
+                "folder_name": h.folder_name,
+                "chapter_key": h.chapter_key,
+                "chapter_title": h.chapter_title,
+                "chapter_badge": extract_chapter_badge(&h.chapter_title, 0),
+                "volume_number": h.volume_number,
+                "chapter_number": h.chapter_number,
+                "page": h.page,
+                "total_pages": h.total_pages,
+                "completed": h.completed,
+                "device": h.device,
+                "when": aether_core::format_relative_with_device(h.read_at, now, h.device.as_deref()),
+                "thumb_file": h.thumb_file,
+                "exists": exists,
+            })
+        })
+        .collect();
+
+    json!({
+        "items": items,
+        "total": total,
+        "page": clamped_page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+        "works": works,
+        "volumes": volumes,
+    })
+}
+
+fn build_mummified_list_json() -> Value {
+    let store = aether_core::MummifiedStore::load();
+    json!({ "chapters": store.chapters })
+}
+
+fn build_mummified_read_info_json(id: &str) -> Option<Value> {
+    let store = aether_core::MummifiedStore::load();
+    let ch = store.find_by_id(id)?;
+    let fp = PathBuf::from(&ch.stored_path);
+    if !fp.exists() {
+        return None;
+    }
+    let page_count = if fp.is_dir()
+        || fp
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|s| s.eq_ignore_ascii_case("cbz"))
+            .unwrap_or(false)
+    {
+        CbzDocument::open(&fp).ok()?.page_count()
+    } else {
+        PdfDocumentHandle::open(&fp).ok()?.page_count()
+    };
+    Some(json!({
+        "title": ch.chapter_title,
+        "series_name": ch.series_name,
+        "page_count": page_count,
+        "page": 0,
+        "completed": false,
+        "prev_key": Value::Null,
+        "next_key": Value::Null,
+        "format": ch.format,
+        "is_mummified": true,
+        "mummified_id": ch.id,
+    }))
+}
+
+fn render_mummified_cover_jpeg(id: &str, state: &ServerState) -> Option<Vec<u8>> {
+    let store = aether_core::MummifiedStore::load();
+    let ch = store.find_by_id(id)?;
+    if let Some(tf) = &ch.thumb_file {
+        let tp = aether_core::MummifiedStore::thumbs_dir().join(tf);
+        if let Ok(bytes) = fs::read(tp) {
+            return Some(bytes);
+        }
+    }
+    let fp = PathBuf::from(&ch.stored_path);
+    let kind = library_item_kind_for_path(&fp)?;
+    let (w, h, raw) = decode_library_cover_cached(&fp, kind, &state.image_engine)?;
+    encode_rgba_jpeg(w, h, &raw, 80)
+}
+
+fn serve_mummified_page(
+    id: &str,
+    page_idx: usize,
+    dark_mode: bool,
+    state: &ServerState,
+) -> Option<(&'static str, Vec<u8>)> {
+    let store = aether_core::MummifiedStore::load();
+    let ch = store.find_by_id(id)?;
+    let fp = PathBuf::from(&ch.stored_path);
+    let cache_key = format!(
+        "mum:{}:{}:{}",
+        if dark_mode { "dark" } else { "norm" },
+        id,
+        page_idx
+    );
+    if let Some(hit) = state.pdf_page_cache.lock().get(&cache_key).cloned() {
+        return Some(("image/jpeg", hit));
+    }
+    let is_cbz_or_dir = fp.is_dir()
+        || fp
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|s| s.eq_ignore_ascii_case("cbz"))
+            .unwrap_or(false);
+    if is_cbz_or_dir {
+        let cbz = CbzDocument::open(&fp).ok()?;
+        if dark_mode {
+            let frame = cbz.decode_page(page_idx, &state.image_engine).ok()?;
+            let mut buf = frame.rgba_pixels.to_vec();
+            aether_image::apply_novel_dark_mode_rgba(
+                &mut buf,
+                frame.width,
+                frame.height,
+                &aether_image::DarkModeConfig::default(),
+            );
+            let jpeg = encode_rgba_jpeg(frame.width, frame.height, &buf, 86)?;
+            state.pdf_page_cache.lock().put(cache_key, jpeg.clone());
+            return Some(("image/jpeg", jpeg));
+        }
+        let (name, raw) = cbz.read_raw_page_bytes(page_idx).ok()?;
+        return Some((content_type_for_image(&name), raw));
+    }
+    let pdf = PdfDocumentHandle::open(&fp).ok()?;
+    let frame = pdf.render_page_surface(page_idx, 144, 0).ok()?;
+    let jpeg = if dark_mode {
+        let mut buf = frame.rgba_pixels.to_vec();
+        aether_image::apply_novel_dark_mode_rgba(
+            &mut buf,
+            frame.width,
+            frame.height,
+            &aether_image::DarkModeConfig::default(),
+        );
+        encode_rgba_jpeg(frame.width, frame.height, &buf, 86)?
+    } else {
+        encode_rgba_jpeg(frame.width, frame.height, &frame.rgba_pixels, 85)?
+    };
+    state.pdf_page_cache.lock().put(cache_key, jpeg.clone());
+    Some(("image/jpeg", jpeg))
 }
 
 fn filtered_series_entries(
@@ -1854,6 +2315,9 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
         .map(|e| e.chapter_key.clone());
     let next_key = readable.get(pos + 1).map(|e| e.chapter_key.clone());
 
+    let mum_store = aether_core::MummifiedStore::load();
+    let is_mummified = mum_store.is_path_mummified(&fp);
+
     Some(json!({
         "title": entry.title,
         "series_name": series_name,
@@ -1863,6 +2327,7 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
         "prev_key": prev_key,
         "next_key": next_key,
         "format": format,
+        "is_mummified": is_mummified,
     }))
 }
 
@@ -2024,28 +2489,215 @@ fn handle_archive_post(body: &[u8], state: &ServerState) -> Option<bool> {
     Some(now_archived)
 }
 
-fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
+fn handle_settings_post(body: &[u8], state: &ServerState) -> bool {
     let Ok(val) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
-    let Some(sid) = val.get("series_id").and_then(Value::as_str) else {
+    let _guard = state.write_lock.lock();
+    let mut cfg = AppConfig::load();
+    if let Some(endless) = val.get("endless_reading").and_then(Value::as_bool) {
+        cfg.endless_reading = endless;
+    }
+    let ok = cfg.save().is_ok();
+    state.invalidate_snapshot();
+    ok
+}
+
+fn handle_history_import_post(body: &[u8], state: &ServerState) -> Option<(usize, usize)> {
+    let raw = std::str::from_utf8(body).ok()?;
+    let _guard = state.write_lock.lock();
+    let mut tracker = LibraryTracker::load();
+    let (parsed, changed) = tracker.import_history_json(raw).ok()?;
+    let _ = tracker.save();
+    state.invalidate_snapshot();
+    Some((parsed, changed))
+}
+
+fn handle_history_delete_post(body: &[u8], state: &ServerState) -> usize {
+    let Ok(val) = serde_json::from_slice::<Value>(body) else {
+        return 0;
+    };
+    let Some(items) = val.get("items").and_then(Value::as_array) else {
+        return 0;
+    };
+    let keys: Vec<(String, String)> = items
+        .iter()
+        .filter_map(|it| {
+            let fk = it.get("folder_key").and_then(Value::as_str)?;
+            let ck = it.get("chapter_key").and_then(Value::as_str)?;
+            Some((fk.to_string(), ck.to_string()))
+        })
+        .collect();
+    if keys.is_empty() {
+        return 0;
+    }
+    let _guard = state.write_lock.lock();
+    let mut tracker = LibraryTracker::load();
+    let removed = tracker.remove_history_entries(&keys);
+    if removed > 0 {
+        let _ = tracker.save();
+        state.invalidate_snapshot();
+    }
+    removed
+}
+
+fn handle_mummify_post(
+    body: &[u8],
+    state: &ServerState,
+) -> Result<aether_core::MummifiedChapter, String> {
+    let val = serde_json::from_slice::<Value>(body).map_err(|e| e.to_string())?;
+    let sid = val
+        .get("series_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing series_id".to_string())?;
+    let ch_key = val
+        .get("ch_key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing ch_key".to_string())?;
+
+    let snap = state.snapshot();
+    let (dir, _) = resolve_folder_by_sid(sid, &snap).ok_or_else(|| "series not found".to_string())?;
+    let fp = safe_chapter_join(&dir, ch_key).ok_or_else(|| "chapter not found".to_string())?;
+    let series_name = dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Series".into());
+    let chapter_title = fp
+        .file_stem()
+        .or_else(|| fp.file_name())
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| ch_key.to_string());
+    let (format, page_count) = if fp.is_dir() {
+        ("images", CbzDocument::open(&fp).map(|d| d.page_count()).unwrap_or(0))
+    } else if fp
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|s| s.eq_ignore_ascii_case("cbz"))
+        .unwrap_or(false)
+    {
+        ("cbz", CbzDocument::open(&fp).map(|d| d.page_count()).unwrap_or(0))
+    } else {
+        ("pdf", PdfDocumentHandle::open(&fp).map(|d| d.page_count()).unwrap_or(0))
+    };
+    let thumb_jpeg = library_item_kind_for_path(&fp).and_then(|kind| {
+        let (w, h, raw) = decode_library_cover_cached(&fp, kind, &state.image_engine)?;
+        encode_rgba_jpeg(w, h, &raw, 80)
+    });
+
+    let _guard = state.write_lock.lock();
+    let ch = aether_core::MummifiedStore::mummify_chapter(
+        &fp,
+        &series_name,
+        &chapter_title,
+        format,
+        page_count,
+        thumb_jpeg.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    state.invalidate_snapshot();
+    Ok(ch)
+}
+
+fn handle_mummified_delete_post(body: &[u8], state: &ServerState) -> bool {
+    let Ok(val) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
-    let Some(keys_arr) = val.get("ch_keys").and_then(Value::as_array) else {
+    let Some(id) = val.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let _guard = state.write_lock.lock();
+    let mut store = aether_core::MummifiedStore::load();
+    let ok = store.remove_mummified(id).unwrap_or(false);
+    if ok {
+        state.invalidate_snapshot();
+    }
+    ok
+}
+
+fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
+    let Ok(val) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
     let completed = val.get("completed").and_then(Value::as_bool).unwrap_or(true);
     let device = detect_device_label(ua, val.get("device").and_then(Value::as_str));
 
     let _guard = state.write_lock.lock();
+    let mut tracker = LibraryTracker::load();
+    let mut cfg = AppConfig::load();
+    let mut cfg_dirty = false;
+    let ts = current_unix_secs();
+
+    // Support direct `{ items: [{ folder_key, chapter_key }] }` (used by History select mode)
+    if let Some(items_arr) = val.get("items").and_then(Value::as_array) {
+        for it in items_arr {
+            let Some(fk) = it.get("folder_key").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(ck) = it.get("chapter_key").and_then(Value::as_str) else {
+                continue;
+            };
+            let dir = PathBuf::from(fk);
+            let fp = dir.join(ck);
+            tracker.ensure_tracked_folder(&dir);
+            let (pg, tot) = if let Some(folder) = tracker.folders.get_mut(fk) {
+                let ch = folder.chapters.entry(ck.to_string()).or_default();
+                ch.completed = completed;
+                if completed && ch.total_pages > 0 {
+                    ch.page = ch.total_pages.saturating_sub(1);
+                } else if !completed {
+                    ch.page = 0;
+                    ch.total_pages = 0;
+                    if folder.last_chapter_key.as_deref() == Some(ck) {
+                        folder.last_chapter_key = None;
+                        folder.last_chapter_title = None;
+                        folder.last_page = 0;
+                        folder.last_total_pages = 0;
+                    }
+                }
+                ch.updated_at = ts;
+                ch.device = Some(device.clone());
+                (ch.page, ch.total_pages)
+            } else {
+                (0, 0)
+            };
+            if let Some(h) = tracker
+                .history
+                .iter_mut()
+                .find(|h| h.folder_key == fk && h.chapter_key == ck)
+            {
+                h.completed = completed;
+                if !completed {
+                    h.page = 0;
+                }
+            }
+            if !completed {
+                cfg.document_bookmarks
+                    .remove(&fp.to_string_lossy().to_string());
+                cfg_dirty = true;
+            }
+            sync_chapter_progress_to_find(&fp, pg, tot, completed, ts);
+        }
+        let _ = tracker.save();
+        if cfg_dirty {
+            let _ = cfg.save();
+        }
+        state.invalidate_snapshot();
+        return true;
+    }
+
+    let Some(sid) = val.get("series_id").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(keys_arr) = val.get("ch_keys").and_then(Value::as_array) else {
+        return false;
+    };
+
     let snap = state.snapshot();
     let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) else {
         return false;
     };
     let fk = LibraryTracker::canonical_folder_key(&dir);
-    let mut tracker = LibraryTracker::load();
     tracker.ensure_tracked_folder(&dir);
-    let ts = current_unix_secs();
 
     for kv in keys_arr {
         let Some(ch_key) = kv.as_str() else {
@@ -2061,6 +2713,13 @@ fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
                 ch.page = ch.total_pages.saturating_sub(1);
             } else if !completed {
                 ch.page = 0;
+                ch.total_pages = 0;
+                if folder.last_chapter_key.as_deref() == Some(ch_key) {
+                    folder.last_chapter_key = None;
+                    folder.last_chapter_title = None;
+                    folder.last_page = 0;
+                    folder.last_total_pages = 0;
+                }
             }
             ch.updated_at = ts;
             ch.device = Some(device.clone());
@@ -2068,7 +2727,19 @@ fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
         } else {
             (0, 0)
         };
-        if completed {
+        if !completed {
+            cfg.document_bookmarks
+                .remove(&fp.to_string_lossy().to_string());
+            cfg_dirty = true;
+            if let Some(h) = tracker
+                .history
+                .iter_mut()
+                .find(|h| h.folder_key == fk && h.chapter_key == ch_key)
+            {
+                h.completed = false;
+                h.page = 0;
+            }
+        } else {
             let tf = library_item_kind_for_path(&fp)
                 .and_then(|k| ensure_history_thumb_jpeg(&fp, k, &state.image_engine));
             tracker.upsert_history_entry_with_device(
@@ -2085,6 +2756,9 @@ fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
         sync_chapter_progress_to_find(&fp, pg, tot, completed, ts);
     }
     let _ = tracker.save();
+    if cfg_dirty {
+        let _ = cfg.save();
+    }
     state.invalidate_snapshot();
     true
 }

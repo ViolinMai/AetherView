@@ -1,5 +1,6 @@
 use crate::app::messages::{
-    ActiveContentType, HomeCatalogFilter, HomeTab, LibrarySection, MangaWorkSummary, Message,
+    ActiveContentType, ArchiveSubTab, HomeCatalogFilter, HomeTab, LibrarySection,
+    MangaWorkSummary, Message,
 };
 use crate::app::AetherApp;
 use crate::icons::{icon, IconKind};
@@ -689,7 +690,7 @@ impl AetherApp {
 
         let is_archive =
             self.content_type == ActiveContentType::None && self.home_tab == HomeTab::Archive;
-        let archive_count = self.home_archived_catalog.len();
+        let archive_count = self.home_archived_catalog.len() + self.mummified_store.chapters.len();
         sidebar_inner = sidebar_inner.push(
             container(
                 button(
@@ -1647,6 +1648,9 @@ impl AetherApp {
     fn view_home_archive(&self, p: UiPalette) -> Element<'_, Message> {
         let pad_x = self.effective_home_pad_x() as u16;
         let avail_w = self.effective_home_avail_w();
+        let series_cnt = self.home_archived_catalog.len();
+        let mum_cnt = self.mummified_store.chapters.len();
+
         let mut content = Column::new()
             .spacing(22)
             .padding([0, pad_x])
@@ -1655,41 +1659,174 @@ impl AetherApp {
         content = content.push(
             row![
                 self.txt_bold("Archive").size(42).color(p.text_primary),
-                self.txt(format!("{}", self.home_archived_catalog.len()))
-                    .size(18)
-                    .color(p.text_muted),
                 horizontal_space(),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         );
 
-        if self.home_archived_catalog.is_empty() {
-            content = content.push(
-                container(
-                    column![
-                        icon(IconKind::Library, 36.0),
-                        self.txt_semi("Archive is empty")
-                            .size(18)
-                            .color(p.text_primary),
-                        self.txt("Use ⋯ → Archive Series on any work to move it here without deleting progress.")
-                            .size(14)
-                            .color(p.text_muted),
-                    ]
-                    .spacing(10)
-                    .align_x(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([52, 24])
-                .align_x(Horizontal::Center)
-                .style(grouped_card_style(p)),
-            );
-        } else {
-            content = content.push(self.view_manga_poster_grid(
-                p,
-                &self.home_archived_catalog,
-                avail_w,
-            ));
+        let sub_tabs = row![
+            button(self.txt_med(format!("Archived Series ({series_cnt})")).size(14))
+                .padding([8, 16])
+                .style(pill_toggle_style(
+                    p,
+                    self.archive_sub_tab == ArchiveSubTab::Series,
+                ))
+                .on_press(Message::SetArchiveSubTab(ArchiveSubTab::Series)),
+            button(self.txt_med(format!("تحنيط ({mum_cnt})")).size(14))
+                .padding([8, 16])
+                .style(pill_toggle_style(
+                    p,
+                    self.archive_sub_tab == ArchiveSubTab::Mummified,
+                ))
+                .on_press(Message::SetArchiveSubTab(ArchiveSubTab::Mummified)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        content = content.push(sub_tabs);
+
+        match self.archive_sub_tab {
+            ArchiveSubTab::Series => {
+                if self.home_archived_catalog.is_empty() {
+                    content = content.push(
+                        container(
+                            column![
+                                icon(IconKind::Library, 36.0),
+                                self.txt_semi("Archive is empty")
+                                    .size(18)
+                                    .color(p.text_primary),
+                                self.txt("Use ⋯ → Archive Series on any work to move it here without deleting progress.")
+                                    .size(14)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(10)
+                            .align_x(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([52, 24])
+                        .align_x(Horizontal::Center)
+                        .style(grouped_card_style(p)),
+                    );
+                } else {
+                    content = content.push(self.view_manga_poster_grid(
+                        p,
+                        &self.home_archived_catalog,
+                        avail_w,
+                    ));
+                }
+            }
+            ArchiveSubTab::Mummified => {
+                if self.mummified_store.chapters.is_empty() {
+                    content = content.push(
+                        container(
+                            column![
+                                icon(IconKind::Book, 36.0),
+                                self.txt_semi("لا توجد فصول محنّطة بعد")
+                                    .size(18)
+                                    .color(p.text_primary),
+                                self.txt("اضغط زر (تحنيط) أثناء قراءة أي فصل لحفظ نسخة مستقلة خارج مجلد المانجا تبقى حتى لو حذفت المجلد الأصلي.")
+                                    .size(14)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(10)
+                            .align_x(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([52, 24])
+                        .align_x(Horizontal::Center)
+                        .style(grouped_card_style(p)),
+                    );
+                } else {
+                    let mut list_col = Column::new().spacing(10);
+                    for ch in &self.mummified_store.chapters {
+                        let cover = self.mummified_covers.get(&ch.id);
+                        let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
+                            iced_image(handle.clone())
+                                .width(Length::Fixed(64.0))
+                                .height(Length::Fixed(92.0))
+                                .content_fit(ContentFit::Fill)
+                                .into()
+                        } else {
+                            self.fixed_cover_placeholder(p, IconKind::Book, 64.0, 92.0, 9.0)
+                        };
+                        let sz_mb = ch.size_bytes as f64 / (1024.0 * 1024.0);
+                        let sz_txt = if sz_mb >= 1.0 {
+                            format!("{:.1} MB", sz_mb)
+                        } else {
+                            format!("{:.0} KB", ch.size_bytes as f64 / 1024.0)
+                        };
+                        let date_short = ch
+                            .mummified_at_iso
+                            .get(..10)
+                            .unwrap_or(ch.mummified_at_iso.as_str());
+                        let meta_line = format!(
+                            "{} · {} · {} pages · {}",
+                            ch.format.to_uppercase(),
+                            sz_txt,
+                            ch.page_count,
+                            date_short
+                        );
+                        let stored_path = PathBuf::from(&ch.stored_path);
+                        let open_btn = button(
+                            row![
+                                thumb,
+                                column![
+                                    self.txt_bold(Self::truncate_home_title(&ch.chapter_title, 44))
+                                        .size(17)
+                                        .color(p.text_primary)
+                                        .wrapping(Wrapping::None),
+                                    self.txt(Self::truncate_home_title(&ch.series_name, 42))
+                                        .size(14)
+                                        .color(p.text_muted)
+                                        .wrapping(Wrapping::None),
+                                    self.txt(meta_line).size(12).color(p.text_muted),
+                                ]
+                                .spacing(4)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(16)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding(0)
+                        .style(transparent_button_style(p))
+                        .on_press(Message::OpenMummifiedChapter(ch.id.clone()));
+
+                        let actions = row![
+                            tip(
+                                button(icon(IconKind::OpenFolder, 15.0))
+                                    .padding([7, 9])
+                                    .style(icon_button_style(p))
+                                    .on_press(Message::ContextOpenInFileManager(stored_path)),
+                                "Open Stored Folder",
+                                iced::widget::tooltip::Position::Top,
+                            ),
+                            tip(
+                                button(icon(IconKind::Trash, 15.0))
+                                    .padding([7, 9])
+                                    .style(icon_button_style(p))
+                                    .on_press(Message::DeleteMummifiedChapter(ch.id.clone())),
+                                "Delete Mummified Copy",
+                                iced::widget::tooltip::Position::Top,
+                            ),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center);
+
+                        list_col = list_col.push(
+                            container(
+                                row![open_btn, actions]
+                                    .spacing(10)
+                                    .align_y(Alignment::Center),
+                            )
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(grouped_card_style(p)),
+                        );
+                    }
+                    content = content.push(list_col);
+                }
+            }
         }
 
         content = content.push(vertical_space().height(Length::Fixed(34.0)));
@@ -1700,59 +1837,214 @@ impl AetherApp {
     }
 
     fn view_home_history(&self, p: UiPalette) -> Element<'_, Message> {
+        const PER_PAGE: usize = 50;
         let now_secs = aether_core::tracking::current_unix_secs();
         let pad_x = self.effective_home_pad_x() as u16;
         let avail_w = self.effective_home_avail_w();
-        let q = self.history_search_query.trim().to_lowercase();
-        let items: Vec<_> = self
-            .tracker
-            .history_sorted()
-            .into_iter()
-            .filter(|e| {
-                q.is_empty()
-                    || e.chapter_title.to_lowercase().contains(&q)
-                    || e.folder_name.to_lowercase().contains(&q)
-            })
-            .collect();
+        let items = self.filtered_history_entries();
+        let total = items.len();
+        let total_pages = (total.saturating_add(PER_PAGE - 1) / PER_PAGE).max(1);
+        let page = self.history_page.min(total_pages - 1);
+        let start = page * PER_PAGE;
+        let end = (start + PER_PAGE).min(total);
+        let slice = &items[start..end];
+
+        let (works_list, vols_list) = self.history_filter_options();
+        let mut work_opts = vec!["All Works".to_string()];
+        work_opts.extend(works_list);
+        let selected_work = self
+            .history_filter_work
+            .clone()
+            .unwrap_or_else(|| "All Works".to_string());
+
+        let mut vol_opts = vec!["All Volumes".to_string()];
+        for v in &vols_list {
+            vol_opts.push(format!("Vol {v}"));
+        }
+        let selected_vol = self
+            .history_filter_volume
+            .as_ref()
+            .map(|v| format!("Vol {v}"))
+            .unwrap_or_else(|| "All Volumes".to_string());
+
+        let has_filters = !self.history_search_query.trim().is_empty()
+            || self.history_filter_work.is_some()
+            || self.history_filter_volume.is_some()
+            || !self.history_filter_number.trim().is_empty();
 
         let mut content = Column::new()
-            .spacing(22)
+            .spacing(18)
             .padding([0, pad_x])
             .width(Length::Fill);
 
-        content = content
-            .push(
-                row![
-                    self.txt_bold("History").size(38).color(p.text_primary),
-                    self.txt(format!("{}", items.len()))
-                        .size(18)
-                        .color(p.text_muted),
-                    horizontal_space(),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .push(
-                text_input("Search history...", &self.history_search_query)
-                    .on_input(Message::HistorySearchChanged)
-                    .padding([11, 16])
-                    .size(15)
-                    .style(move |_, _| text_input::Style {
-                        background: Background::Color(p.bg_card),
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: 12.0.into(),
-                        },
-                        icon: p.text_muted,
-                        placeholder: p.text_muted,
-                        value: p.text_primary,
-                        selection: p.bg_selected,
-                    })
-                    .width(Length::Fixed((avail_w * 0.55).clamp(240.0, 460.0))),
-            );
+        let mut head_row = row![
+            self.txt_bold("History").size(38).color(p.text_primary),
+            self.txt(format!("{}", total))
+                .size(18)
+                .color(p.text_muted),
+            horizontal_space(),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
 
-        if items.is_empty() {
+        if has_filters {
+            head_row = head_row.push(
+                button(self.txt_med("Clear Filters").size(13).color(p.text_muted))
+                    .padding([8, 13])
+                    .style(pill_button_style(p))
+                    .on_press(Message::HistoryClearFilters),
+            );
+        }
+        head_row = head_row.push(
+            button(
+                self.txt_med(if self.history_select_mode {
+                    "Done"
+                } else {
+                    "Select"
+                })
+                .size(14)
+                .color(if self.history_select_mode {
+                    p.accent
+                } else {
+                    p.text_primary
+                }),
+            )
+            .padding([8, 15])
+            .style(pill_toggle_style(p, self.history_select_mode))
+            .on_press(Message::ToggleHistorySelectMode),
+        );
+        content = content.push(head_row);
+
+        // Filters row: search + work dropdown + volume dropdown (when present) + chapter number
+        let mut filter_row = row![
+            text_input("Search history...", &self.history_search_query)
+                .on_input(Message::HistorySearchChanged)
+                .padding([10, 14])
+                .size(14)
+                .style(move |_, _| text_input::Style {
+                    background: Background::Color(p.bg_card),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 10.0.into(),
+                    },
+                    icon: p.text_muted,
+                    placeholder: p.text_muted,
+                    value: p.text_primary,
+                    selection: p.bg_selected,
+                })
+                .width(Length::Fixed((avail_w * 0.34).clamp(180.0, 320.0))),
+            iced::widget::pick_list(work_opts, Some(selected_work), |choice| {
+                if choice == "All Works" {
+                    Message::HistoryFilterWorkChanged(None)
+                } else {
+                    Message::HistoryFilterWorkChanged(Some(choice))
+                }
+            })
+            .padding([9, 12])
+            .text_size(13)
+            .width(Length::Fixed(185.0)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        if !vols_list.is_empty() {
+            filter_row = filter_row.push(
+                iced::widget::pick_list(vol_opts, Some(selected_vol), |choice| {
+                    if choice == "All Volumes" {
+                        Message::HistoryFilterVolumeChanged(None)
+                    } else {
+                        let raw = choice.strip_prefix("Vol ").unwrap_or(&choice).to_string();
+                        Message::HistoryFilterVolumeChanged(Some(raw))
+                    }
+                })
+                .padding([9, 12])
+                .text_size(13)
+                .width(Length::Fixed(130.0)),
+            );
+        }
+
+        filter_row = filter_row.push(
+            text_input("Ch #...", &self.history_filter_number)
+                .on_input(Message::HistoryFilterNumberChanged)
+                .padding([10, 12])
+                .size(14)
+                .style(move |_, _| text_input::Style {
+                    background: Background::Color(p.bg_card),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 10.0.into(),
+                    },
+                    icon: p.text_muted,
+                    placeholder: p.text_muted,
+                    value: p.text_primary,
+                    selection: p.bg_selected,
+                })
+                .width(Length::Fixed(104.0)),
+        );
+        content = content.push(filter_row);
+
+        // Select mode toolbar
+        if self.history_select_mode {
+            let sel_cnt = self.history_selected.len();
+            let mut sel_bar = row![
+                self.txt_semi(format!("{sel_cnt} selected"))
+                    .size(13)
+                    .color(if sel_cnt > 0 { p.accent } else { p.text_muted }),
+                button(self.txt_med("Select Page").size(12))
+                    .padding([6, 12])
+                    .style(pill_button_style(p))
+                    .on_press(Message::HistorySelectAllVisible),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if sel_cnt > 0 {
+                sel_bar = sel_bar
+                    .push(
+                        button(self.txt_med("Filter by Work").size(12).color(p.accent))
+                            .padding([6, 12])
+                            .style(pill_button_style(p))
+                            .on_press(Message::HistoryFilterBySelectedWork),
+                    )
+                    .push(
+                        button(self.txt_med("Mark Read").size(12))
+                            .padding([6, 12])
+                            .style(pill_button_style(p))
+                            .on_press(Message::HistoryMarkSelectedRead(true)),
+                    )
+                    .push(
+                        button(self.txt_med("Mark Unread").size(12))
+                            .padding([6, 12])
+                            .style(pill_button_style(p))
+                            .on_press(Message::HistoryMarkSelectedRead(false)),
+                    )
+                    .push(
+                        button(
+                            self.txt_med("Remove")
+                                .size(12)
+                                .color(Color::from_rgb8(255, 105, 97)),
+                        )
+                        .padding([6, 12])
+                        .style(pill_button_style(p))
+                        .on_press(Message::HistoryDeleteSelected),
+                    )
+                    .push(
+                        button(self.txt_med("Clear").size(12).color(p.text_muted))
+                            .padding([6, 10])
+                            .style(icon_button_style(p))
+                            .on_press(Message::HistoryClearSelection),
+                    );
+            }
+            content = content.push(
+                container(sel_bar)
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(grouped_card_style(p)),
+            );
+        }
+
+        if slice.is_empty() {
             content = content.push(
                 container(
                     column![
@@ -1774,7 +2066,7 @@ impl AetherApp {
             );
         } else {
             let mut list_col = Column::new().spacing(10);
-            for entry in items.iter().take(200) {
+            for entry in slice {
                 let exists = Path::new(&entry.chapter_path).exists();
                 let when = aether_core::tracking::format_relative_with_device(
                     entry.read_at,
@@ -1786,6 +2078,10 @@ impl AetherApp {
                     .thumb_file
                     .as_ref()
                     .and_then(|tf| self.history_covers.get(tf));
+
+                let is_sel = self
+                    .history_selected
+                    .contains(&(entry.folder_key.clone(), entry.chapter_key.clone()));
 
                 let thumb: Element<'_, Message> = if let Some((_, _, handle)) = cover {
                     iced_image(handle.clone())
@@ -1846,27 +2142,89 @@ impl AetherApp {
                     );
                 }
 
-                let inner = row![
-                    thumb,
-                    column![
-                        self.txt_bold(Self::truncate_home_title(&entry.chapter_title, 42))
-                            .size(17)
-                            .color(if exists { p.text_primary } else { p.text_muted })
-                            .wrapping(Wrapping::None),
-                        self.txt(Self::truncate_home_title(&entry.folder_name, 42))
-                            .size(14)
-                            .color(p.text_muted)
-                            .wrapping(Wrapping::None),
-                        self.txt(when).size(13).color(p.text_muted),
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    right_meta,
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center);
+                let mut inner = row![].spacing(14).align_y(Alignment::Center);
+                if self.history_select_mode {
+                    let dot = container(
+                        self.txt_bold(if is_sel { "✓" } else { "" })
+                            .size(13)
+                            .color(Color::WHITE),
+                    )
+                    .width(Length::Fixed(24.0))
+                    .height(Length::Fixed(24.0))
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(if is_sel {
+                            p.accent
+                        } else {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+                        })),
+                        border: Border {
+                            color: if is_sel {
+                                Color::WHITE
+                            } else {
+                                Color::from_rgba(1.0, 1.0, 1.0, 0.4)
+                            },
+                            width: 1.5,
+                            radius: 12.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                    inner = inner.push(dot);
+                }
+                inner = inner
+                    .push(thumb)
+                    .push(
+                        column![
+                            self.txt_bold(Self::truncate_home_title(&entry.chapter_title, 42))
+                                .size(17)
+                                .color(if exists { p.text_primary } else { p.text_muted })
+                                .wrapping(Wrapping::None),
+                            self.txt(Self::truncate_home_title(&entry.folder_name, 42))
+                                .size(14)
+                                .color(p.text_muted)
+                                .wrapping(Wrapping::None),
+                            self.txt(when).size(13).color(p.text_muted),
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill),
+                    )
+                    .push(right_meta);
 
-                if exists {
+                if self.history_select_mode {
+                    list_col = list_col.push(
+                        button(inner)
+                            .width(Length::Fill)
+                            .padding(8)
+                            .style(move |_t, status| {
+                                let bg = if is_sel {
+                                    Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.22)
+                                } else if matches!(status, button::Status::Hovered) {
+                                    if p.is_light {
+                                        Color::from_rgba(0.0, 0.0, 0.0, 0.055)
+                                    } else {
+                                        Color::from_rgba(1.0, 1.0, 1.0, 0.068)
+                                    }
+                                } else {
+                                    Color::TRANSPARENT
+                                };
+                                button::Style {
+                                    background: Some(Background::Color(bg)),
+                                    text_color: p.text_primary,
+                                    border: Border {
+                                        color: if is_sel { p.accent } else { Color::TRANSPARENT },
+                                        width: if is_sel { 1.5 } else { 0.0 },
+                                        radius: 12.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            })
+                            .on_press(Message::HistoryToggleSelectItem(
+                                entry.folder_key.clone(),
+                                entry.chapter_key.clone(),
+                            )),
+                    );
+                } else if exists {
                     list_col = list_col.push(
                         button(inner)
                             .width(Length::Fill)
@@ -1882,6 +2240,62 @@ impl AetherApp {
                 }
             }
             content = content.push(list_col);
+
+            // Numbered pagination bar (50 items per page)
+            let mut pager = row![
+                self.txt(format!("Showing {}–{} of {}", start + 1, end, total))
+                    .size(13)
+                    .color(p.text_muted),
+                horizontal_space(),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            if total_pages > 1 {
+                pager = pager.push(
+                    button(self.txt_med("‹").size(14))
+                        .padding([6, 11])
+                        .style(pill_button_style(p))
+                        .on_press_maybe(page.checked_sub(1).map(Message::HistoryPageChanged)),
+                );
+                let mut page_nums: Vec<Option<usize>> = Vec::new();
+                for i in 0..total_pages {
+                    let show = i == 0
+                        || i + 1 == total_pages
+                        || i.abs_diff(page) <= 2;
+                    if show {
+                        page_nums.push(Some(i));
+                    } else if page_nums.last() != Some(&None) {
+                        page_nums.push(None);
+                    }
+                }
+                for slot in page_nums {
+                    match slot {
+                        Some(pi) => {
+                            pager = pager.push(
+                                button(self.txt_med(format!("{}", pi + 1)).size(13))
+                                    .padding([6, 11])
+                                    .style(pill_toggle_style(p, pi == page))
+                                    .on_press(Message::HistoryPageChanged(pi)),
+                            );
+                        }
+                        None => {
+                            pager = pager.push(
+                                self.txt("…").size(13).color(p.text_muted),
+                            );
+                        }
+                    }
+                }
+                pager = pager.push(
+                    button(self.txt_med("›").size(14))
+                        .padding([6, 11])
+                        .style(pill_button_style(p))
+                        .on_press_maybe(
+                            (page + 1 < total_pages).then_some(Message::HistoryPageChanged(page + 1)),
+                        ),
+                );
+            }
+            content = content.push(pager);
         }
 
         content = content.push(vertical_space().height(Length::Fixed(34.0)));

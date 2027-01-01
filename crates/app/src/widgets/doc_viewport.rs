@@ -185,10 +185,18 @@ pub struct DocumentViewport<'a> {
     pub next_chapter_label: Option<&'a str>,
     pub current_chapter_label: Option<&'a str>,
     pub has_library: bool,
+    pub endless_mode: bool,
+    pub endless_next_page_count: usize,
+    pub endless_next_default_aspect: f32,
+    pub endless_next_aspect_overrides: Option<&'a BTreeMap<usize, f32>>,
+    pub endless_next_textures: Option<&'a HashMap<usize, (u32, CachedGpuSurface)>>,
 }
 
 impl<'a> DocumentViewport<'a> {
     fn has_chapter_footer(&self) -> bool {
+        if self.endless_mode && self.next_chapter_label.is_some() {
+            return false;
+        }
         self.prev_chapter_label.is_some()
             || self.next_chapter_label.is_some()
             || self.has_library
@@ -395,25 +403,109 @@ impl<'a> DocumentViewport<'a> {
         }
     }
 
-    fn effective_layout(&self, bounds: Rectangle) -> VirtualDocLayout {
+    fn effective_layout_for(
+        &self,
+        bounds: Rectangle,
+        page_count: usize,
+        default_aspect: f32,
+        overrides: &BTreeMap<usize, f32>,
+    ) -> VirtualDocLayout {
         let page_w = compute_doc_page_width(bounds.width, self.doc_zoom, self.is_cbz);
-        let eff_default = self.rotated_aspect(self.default_aspect);
+        let eff_default = self.rotated_aspect(default_aspect);
         let rot = self.rotation_deg.rem_euclid(360);
-        let overrides = if rot == 90 || rot == 270 {
-            self.aspect_overrides
+        let eff_overrides = if rot == 90 || rot == 270 {
+            overrides
                 .iter()
                 .map(|(&k, &v)| (k, 1.0 / v.max(0.08)))
                 .collect()
         } else {
-            self.aspect_overrides.clone()
+            overrides.clone()
         };
         VirtualDocLayout::new(
-            self.page_count,
+            page_count,
             page_w as f64,
             eff_default,
             self.page_gap,
-            overrides,
+            eff_overrides,
         )
+    }
+
+    fn effective_layout(&self, bounds: Rectangle) -> VirtualDocLayout {
+        self.effective_layout_for(
+            bounds,
+            self.page_count,
+            self.default_aspect,
+            self.aspect_overrides,
+        )
+    }
+
+    fn endless_next_layout(&self, bounds: Rectangle) -> Option<VirtualDocLayout> {
+        if !self.endless_mode
+            || self.layout_mode != DocumentLayoutMode::ContinuousVertical
+            || self.endless_next_page_count == 0
+        {
+            return None;
+        }
+        let empty = BTreeMap::new();
+        let ov = self.endless_next_aspect_overrides.unwrap_or(&empty);
+        Some(self.effective_layout_for(
+            bounds,
+            self.endless_next_page_count,
+            self.endless_next_default_aspect,
+            ov,
+        ))
+    }
+
+    fn draw_endless_next_page_card<Renderer>(
+        &self,
+        renderer: &mut Renderer,
+        page_index: usize,
+        rect: Rectangle,
+        viewport: &Rectangle,
+    ) where
+        Renderer: renderer::Renderer + ImageRenderer<Handle = ImageHandle> + TextRenderer,
+    {
+        renderer.fill_quad(
+            Quad {
+                bounds: rect,
+                ..Default::default()
+            },
+            Background::Color(Color::from_rgb8(20, 21, 26)),
+        );
+        if let Some(handle) = self
+            .endless_next_textures
+            .and_then(|m| m.get(&page_index))
+            .map(|(_, s)| s.handle.clone())
+        {
+            renderer.draw_image(
+                iced::advanced::image::Image {
+                    handle,
+                    filter_method: iced::widget::image::FilterMethod::Linear,
+                    rotation: iced::Radians(0.0),
+                    opacity: 1.0,
+                    snap: true,
+                },
+                rect,
+            );
+        } else {
+            let label = format!("Next Ch · {} / {}", page_index + 1, self.endless_next_page_count);
+            renderer.fill_text(
+                Text {
+                    content: label,
+                    bounds: Size::new(rect.width, 32.0),
+                    size: renderer.default_size() * 0.85,
+                    line_height: LineHeight::default(),
+                    font: renderer.default_font(),
+                    horizontal_alignment: Horizontal::Center,
+                    vertical_alignment: Vertical::Center,
+                    shaping: Shaping::Advanced,
+                    wrapping: Wrapping::None,
+                },
+                Point::new(rect.center_x(), rect.center_y()),
+                Color::from_rgb8(110, 120, 140),
+                *viewport,
+            );
+        }
     }
 
     fn best_handle_for(&self, page_index: usize) -> Option<ImageHandle> {
@@ -530,7 +622,7 @@ impl<'a> DocumentViewport<'a> {
     }
 
     fn scrollbar_geometry(&self, bounds: Rectangle, max_scroll: f64) -> Option<(Rectangle, Rectangle)> {
-        if max_scroll <= 1.0 || self.page_count <= 1 || self.is_fullscreen {
+        if self.endless_mode || max_scroll <= 1.0 || self.page_count <= 1 || self.is_fullscreen {
             return None;
         }
         let track = Rectangle {
@@ -624,14 +716,19 @@ where
         }
 
         let vlayout = self.effective_layout(bounds);
-        let footer_extra = if self.has_chapter_footer()
+        let next_layout = self.endless_next_layout(bounds);
+        let next_extra = next_layout.as_ref().map(|nl| nl.total_height()).unwrap_or(0.0);
+        let footer_extra = if next_layout.is_none()
+            && self.has_chapter_footer()
             && self.layout_mode == DocumentLayoutMode::ContinuousVertical
         {
             CHAPTER_FOOTER_HEIGHT
         } else {
             0.0
         };
-        let max_scroll = (vlayout.total_height() + footer_extra - bounds.height.max(1.0) as f64).max(0.0);
+        let max_scroll =
+            (vlayout.total_height() + next_extra + footer_extra - bounds.height.max(1.0) as f64)
+                .max(0.0);
 
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
@@ -805,17 +902,23 @@ where
         }
 
         let vlayout = self.effective_layout(bounds);
-        let footer_extra = if self.has_chapter_footer()
+        let next_layout = self.endless_next_layout(bounds);
+        let next_extra = next_layout.as_ref().map(|nl| nl.total_height()).unwrap_or(0.0);
+        let footer_extra = if next_layout.is_none()
+            && self.has_chapter_footer()
             && self.layout_mode == DocumentLayoutMode::ContinuousVertical
         {
             CHAPTER_FOOTER_HEIGHT
         } else {
             0.0
         };
-        let max_scroll = (vlayout.total_height() + footer_extra - bounds.height.max(1.0) as f64).max(0.0);
+        let max_scroll =
+            (vlayout.total_height() + next_extra + footer_extra - bounds.height.max(1.0) as f64)
+                .max(0.0);
 
         renderer.with_layer(bounds, |renderer| match self.layout_mode {
             DocumentLayoutMode::ContinuousVertical => {
+                let cur_total_h = vlayout.total_height();
                 let (first_vis, last_vis) =
                     vlayout.visible_range(self.scroll_y, bounds.height as f64);
                 let page_w = vlayout.page_width as f32;
@@ -823,13 +926,34 @@ where
                 let pan_x = self.doc_pan_x.clamp(-max_pan_x, max_pan_x);
                 let base_x = bounds.x + (bounds.width - page_w) * 0.5 + pan_x;
 
-                let mut y_f64 = vlayout.page_top_y(first_vis);
-                for idx in first_vis..=last_vis {
-                    let h = vlayout.page_height(idx) as f32;
-                    let screen_y = bounds.y + (y_f64 - self.scroll_y) as f32;
-                    let rect = Rectangle::new(Point::new(base_x, screen_y), Size::new(page_w, h));
-                    self.draw_page_card(renderer, idx, rect, viewport);
-                    y_f64 += h as f64 + vlayout.gap;
+                if self.scroll_y < cur_total_h {
+                    let mut y_f64 = vlayout.page_top_y(first_vis);
+                    for idx in first_vis..=last_vis {
+                        let h = vlayout.page_height(idx) as f32;
+                        let screen_y = bounds.y + (y_f64 - self.scroll_y) as f32;
+                        let rect = Rectangle::new(Point::new(base_x, screen_y), Size::new(page_w, h));
+                        self.draw_page_card(renderer, idx, rect, viewport);
+                        y_f64 += h as f64 + vlayout.gap;
+                    }
+                }
+
+                // Seamlessly render prefetched next chapter pages directly below the current chapter.
+                if let Some(nl) = &next_layout {
+                    let view_bottom = self.scroll_y + bounds.height as f64;
+                    if view_bottom > cur_total_h {
+                        let local_scroll = (self.scroll_y - cur_total_h).max(0.0);
+                        let local_bottom = view_bottom - cur_total_h;
+                        let local_h = (local_bottom - local_scroll).max(1.0);
+                        let (nf, nl_end) = nl.visible_range(local_scroll, local_h);
+                        let mut ny = cur_total_h + nl.page_top_y(nf);
+                        for idx in nf..=nl_end {
+                            let h = nl.page_height(idx) as f32;
+                            let screen_y = bounds.y + (ny - self.scroll_y) as f32;
+                            let rect = Rectangle::new(Point::new(base_x, screen_y), Size::new(page_w, h));
+                            self.draw_endless_next_page_card(renderer, idx, rect, viewport);
+                            ny += h as f64 + nl.gap;
+                        }
+                    }
                 }
             }
             DocumentLayoutMode::SinglePage => {

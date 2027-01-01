@@ -113,6 +113,10 @@ impl AetherApp {
                 ) {
                     return self.schedule_home_tracked_covers();
                 }
+                if tab == super::messages::HomeTab::Archive {
+                    self.mummified_store = aether_core::MummifiedStore::load();
+                    return self.schedule_mummified_covers();
+                }
                 Task::none()
             }
             Message::SelectMangaRoot(root_opt) => {
@@ -161,6 +165,360 @@ impl AetherApp {
             }
             Message::HistorySearchChanged(q) => {
                 self.history_search_query = q;
+                self.history_page = 0;
+                self.schedule_home_tracked_covers()
+            }
+            Message::HistoryPageChanged(page) => {
+                self.history_page = page;
+                self.schedule_home_tracked_covers()
+            }
+            Message::HistoryFilterWorkChanged(work) => {
+                self.history_filter_work = work.filter(|s| !s.is_empty());
+                self.history_filter_volume = None;
+                self.history_page = 0;
+                self.schedule_home_tracked_covers()
+            }
+            Message::HistoryFilterVolumeChanged(vol) => {
+                self.history_filter_volume = vol.filter(|s| !s.is_empty());
+                self.history_page = 0;
+                self.schedule_home_tracked_covers()
+            }
+            Message::HistoryFilterNumberChanged(num) => {
+                self.history_filter_number = num;
+                self.history_page = 0;
+                self.schedule_home_tracked_covers()
+            }
+            Message::HistoryClearFilters => {
+                self.history_search_query.clear();
+                self.history_filter_work = None;
+                self.history_filter_volume = None;
+                self.history_filter_number.clear();
+                self.history_page = 0;
+                self.schedule_home_tracked_covers()
+            }
+            Message::ToggleHistorySelectMode => {
+                self.history_select_mode = !self.history_select_mode;
+                if !self.history_select_mode {
+                    self.history_selected.clear();
+                }
+                Task::none()
+            }
+            Message::HistoryToggleSelectItem(fk, ck) => {
+                let key = (fk, ck);
+                if !self.history_selected.remove(&key) {
+                    self.history_selected.insert(key);
+                }
+                Task::none()
+            }
+            Message::HistorySelectAllVisible => {
+                let entries = self.filtered_history_entries();
+                let start = self.history_page.saturating_mul(50).min(entries.len());
+                let end = (start + 50).min(entries.len());
+                for e in &entries[start..end] {
+                    self.history_selected
+                        .insert((e.folder_key.clone(), e.chapter_key.clone()));
+                }
+                Task::none()
+            }
+            Message::HistoryClearSelection => {
+                self.history_selected.clear();
+                Task::none()
+            }
+            Message::HistoryFilterBySelectedWork => {
+                if let Some((fk, ck)) = self.history_selected.iter().next() {
+                    if let Some(entry) = self
+                        .tracker
+                        .history
+                        .iter()
+                        .find(|h| &h.folder_key == fk && &h.chapter_key == ck)
+                    {
+                        self.history_filter_work = Some(entry.folder_name.clone());
+                        self.history_filter_volume = None;
+                        self.history_page = 0;
+                        return self.schedule_home_tracked_covers();
+                    }
+                }
+                Task::none()
+            }
+            Message::HistoryDeleteSelected => {
+                let keys: Vec<(String, String)> = self.history_selected.iter().cloned().collect();
+                let removed = self.tracker.remove_history_entries(&keys);
+                self.history_selected.clear();
+                if removed > 0 && !self.anonymous_mode {
+                    let _ = self.tracker.save();
+                }
+                self.status_message = format!("Removed {removed} history item(s).");
+                self.schedule_home_tracked_covers()
+            }
+            Message::HistoryMarkSelectedRead(completed) => {
+                let keys: Vec<(String, String)> = self.history_selected.iter().cloned().collect();
+                let ts = aether_core::tracking::current_unix_secs();
+                for (fk, ck) in &keys {
+                    let folder_path = PathBuf::from(fk);
+                    let ch_path = folder_path.join(ck);
+                    self.tracker.ensure_tracked_folder(&folder_path);
+                    let (pg, tot) = if let Some(folder) = self.tracker.folders.get_mut(fk) {
+                        let ch = folder.chapters.entry(ck.clone()).or_default();
+                        ch.completed = completed;
+                        if completed && ch.total_pages > 0 {
+                            ch.page = ch.total_pages.saturating_sub(1);
+                        } else if !completed {
+                            ch.page = 0;
+                            ch.total_pages = 0;
+                            if folder.last_chapter_key.as_deref() == Some(ck.as_str()) {
+                                folder.last_chapter_key = None;
+                                folder.last_chapter_title = None;
+                                folder.last_page = 0;
+                                folder.last_total_pages = 0;
+                            }
+                        }
+                        ch.updated_at = ts;
+                        (ch.page, ch.total_pages)
+                    } else {
+                        (0, 0)
+                    };
+                    if let Some(h) = self
+                        .tracker
+                        .history
+                        .iter_mut()
+                        .find(|h| &h.folder_key == fk && &h.chapter_key == ck)
+                    {
+                        h.completed = completed;
+                        if !completed {
+                            h.page = 0;
+                        }
+                    }
+                    if !completed {
+                        self.config
+                            .document_bookmarks
+                            .remove(&ch_path.to_string_lossy().to_string());
+                    }
+                    if !self.anonymous_mode {
+                        aether_core::sync_chapter_progress_to_find(&ch_path, pg, tot, completed, ts);
+                    }
+                }
+                if !self.anonymous_mode {
+                    let _ = self.tracker.save();
+                    let _ = self.config.save();
+                }
+                self.history_selected.clear();
+                self.refresh_home_catalog();
+                self.schedule_home_tracked_covers()
+            }
+            Message::ExportHistoryRequested => Task::perform(
+                save_file_dialog("aetherview_history.json".to_string(), vec!["json"]),
+                Message::ExportHistoryDestination,
+            ),
+            Message::ExportHistoryDestination(Some(path)) => {
+                match self.tracker.export_history_json() {
+                    Ok(json) => match fs::write(&path, json) {
+                        Ok(()) => {
+                            let msg = format!(
+                                "Exported {} history entries to {}",
+                                self.tracker.history.len(),
+                                path.file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_default()
+                            );
+                            self.history_io_status = Some(msg.clone());
+                            self.status_message = msg;
+                        }
+                        Err(e) => {
+                            self.history_io_status = Some(format!("Export failed: {e}"));
+                        }
+                    },
+                    Err(e) => {
+                        self.history_io_status = Some(format!("Export failed: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::ExportHistoryDestination(None) => Task::none(),
+            Message::ImportHistoryRequested => Task::perform(
+                async move {
+                    open_file_dialog()
+                        .await
+                        .and_then(|v| v.into_iter().next())
+                },
+                Message::ImportHistorySelected,
+            ),
+            Message::ImportHistorySelected(Some(path)) => {
+                match fs::read_to_string(&path) {
+                    Ok(raw) => match self.tracker.import_history_json(&raw) {
+                        Ok((parsed, changed)) => {
+                            if !self.anonymous_mode {
+                                let _ = self.tracker.save();
+                            }
+                            let msg = format!(
+                                "Imported {parsed} entries ({changed} added/updated)."
+                            );
+                            self.history_io_status = Some(msg.clone());
+                            self.status_message = msg;
+                            self.history_page = 0;
+                            self.refresh_home_catalog();
+                            return self.schedule_home_tracked_covers();
+                        }
+                        Err(e) => {
+                            self.history_io_status = Some(format!("Import failed: {e}"));
+                        }
+                    },
+                    Err(e) => {
+                        self.history_io_status = Some(format!("Could not read file: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::ImportHistorySelected(None) => Task::none(),
+            Message::SetEndlessReading(enabled) => {
+                self.config.endless_reading = enabled;
+                let _ = self.config.save();
+                if !enabled {
+                    self.endless_next = None;
+                    self.endless_next_loading_idx = None;
+                } else if self.is_desktop_endless_active() {
+                    return self.schedule_visible_doc_pages();
+                }
+                Task::none()
+            }
+            Message::EndlessNextChapterReady { for_doc_id, next } => {
+                if for_doc_id != self.doc_id || !self.is_desktop_endless_active() {
+                    return Task::none();
+                }
+                self.endless_next_loading_idx = None;
+                if let Some(n) = next {
+                    self.endless_next = Some(n);
+                }
+                Task::none()
+            }
+            Message::SetArchiveSubTab(sub) => {
+                self.archive_sub_tab = sub;
+                if sub == super::messages::ArchiveSubTab::Mummified {
+                    self.mummified_store = aether_core::MummifiedStore::load();
+                    return self.schedule_mummified_covers();
+                }
+                Task::none()
+            }
+            Message::MummifyCurrentChapter => {
+                if self.mummify_in_progress {
+                    return Task::none();
+                }
+                let Some(path) = self.current_doc_path() else {
+                    return Task::none();
+                };
+                let series_name = self
+                    .library_root
+                    .as_deref()
+                    .or_else(|| path.parent())
+                    .and_then(|p| p.file_name())
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Standalone".into());
+                let chapter_title = self
+                    .current_chapter_entry()
+                    .map(|e| e.title.clone())
+                    .or_else(|| {
+                        path.file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                    })
+                    .unwrap_or_else(|| "Chapter".into());
+                let format = if path.is_dir() {
+                    "images"
+                } else if self.content_type == ActiveContentType::Cbz {
+                    "cbz"
+                } else {
+                    "pdf"
+                }
+                .to_string();
+                let page_count = self.current_doc_page_count();
+                let img_eng = self.image_engine.clone();
+                let kind = super::library::library_item_kind_for_path(&path);
+                self.mummify_in_progress = true;
+                self.mummify_status = Some("جاري التحنيط...".into());
+
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let thumb_jpeg = kind.and_then(|k| {
+                                let (w, h, raw) = super::library::decode_library_cover_cached(
+                                    &path, k, &img_eng,
+                                )?;
+                                let img = image::RgbaImage::from_raw(w, h, raw.to_vec())?;
+                                let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+                                let mut buf = Vec::new();
+                                let mut enc =
+                                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80);
+                                enc.encode_image(&rgb).ok()?;
+                                Some(buf)
+                            });
+                            aether_core::MummifiedStore::mummify_chapter(
+                                &path,
+                                &series_name,
+                                &chapter_title,
+                                &format,
+                                page_count,
+                                thumb_jpeg.as_deref(),
+                            )
+                            .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    Message::MummifyFinished,
+                )
+            }
+            Message::MummifyFinished(res) => {
+                self.mummify_in_progress = false;
+                match res {
+                    Ok(ch) => {
+                        self.mummified_store = aether_core::MummifiedStore::load();
+                        let msg = format!("تم تحنيط \"{}\"", ch.chapter_title);
+                        self.mummify_status = Some(msg.clone());
+                        self.status_message = msg;
+                        return self.schedule_mummified_covers();
+                    }
+                    Err(e) => {
+                        self.mummify_status = Some(format!("فشل التحنيط: {e}"));
+                        self.error_banner = Some(format!("Mummify failed: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenMummifiedChapter(id) => {
+                if let Some(ch) = self.mummified_store.find_by_id(&id).cloned() {
+                    let stored = PathBuf::from(&ch.stored_path);
+                    if stored.exists() {
+                        self.push_nav_history();
+                        self.trigger_slide_transition(180.0, 0.0);
+                        return self.load_path_command(stored);
+                    }
+                    self.error_banner = Some("الملف المحنّط غير موجود على القرص.".into());
+                }
+                Task::none()
+            }
+            Message::DeleteMummifiedChapter(id) => {
+                match self.mummified_store.remove_mummified(&id) {
+                    Ok(_) => {
+                        self.mummified_covers.remove(&id);
+                        self.status_message = "تم حذف الفصل المحنّط.".into();
+                    }
+                    Err(e) => {
+                        self.error_banner = Some(format!("Failed to delete mummified chapter: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::MummifiedCoverReady {
+                id,
+                width,
+                height,
+                rgba,
+            } => {
+                self.mummified_inflight_covers.remove(&id);
+                let handle = iced::widget::image::Handle::from_rgba(width, height, rgba);
+                self.mummified_covers.insert(id, (width, height, handle));
+                Task::none()
+            }
+            Message::MummifiedCoverFailed(id) => {
+                self.mummified_inflight_covers.remove(&id);
                 Task::none()
             }
             Message::SetHomeCatalogFilter(filter) => {
@@ -248,20 +606,28 @@ impl AetherApp {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
-                if (trk_m, find_m) != self.last_sync_mtimes {
-                    let was_init = self.last_sync_mtimes != (0, 0);
-                    self.last_sync_mtimes = (trk_m, find_m);
+                let mum_m = fs::metadata(aether_core::MummifiedStore::index_path())
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                if (trk_m, find_m, mum_m) != self.last_sync_mtimes {
+                    let was_init = self.last_sync_mtimes != (0, 0, 0);
+                    self.last_sync_mtimes = (trk_m, find_m, mum_m);
                     if was_init {
                         self.tracker = aether_core::LibraryTracker::load();
+                        self.mummified_store = aether_core::MummifiedStore::load();
                         self.reload_find_sync_and_catalog();
                         let t_home = self.schedule_home_tracked_covers();
+                        let t_mum = self.schedule_mummified_covers();
                         if self.content_type == ActiveContentType::Library {
                             self.refresh_library_progress();
                             self.last_scheduled_lib_range = None;
                             let t_lib = self.schedule_library_covers_for_visible();
-                            return Task::batch([t_home, t_lib]);
+                            return Task::batch([t_home, t_mum, t_lib]);
                         }
-                        return t_home;
+                        return Task::batch([t_home, t_mum]);
                     }
                 }
                 Task::none()
