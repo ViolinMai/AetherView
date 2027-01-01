@@ -820,12 +820,16 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
         let ua_clone = user_agent.clone();
         let ok_json = match path_only {
             "/api/progress" => {
-                let ok = tokio::task::spawn_blocking(move || {
+                let res = tokio::task::spawn_blocking(move || {
                     handle_progress_post(&body, &ua_clone, &st)
                 })
                 .await
-                .unwrap_or(false);
-                Some((ok, json!({"ok": ok})))
+                .ok()
+                .flatten();
+                Some(match res {
+                    Some(v) => (true, v),
+                    None => (false, json!({"ok": false})),
+                })
             }
             "/api/mark-read" => {
                 let ok = tokio::task::spawn_blocking(move || {
@@ -834,6 +838,13 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                 .await
                 .unwrap_or(false);
                 Some((ok, json!({"ok": ok})))
+            }
+            "/api/pin" => {
+                let res = tokio::task::spawn_blocking(move || handle_pin_post(&body, &st))
+                    .await
+                    .ok()
+                    .flatten();
+                Some((res.is_some(), json!({"ok": res.is_some(), "pinned": res.unwrap_or(false)})))
             }
             "/api/archive" => {
                 let res = tokio::task::spawn_blocking(move || handle_archive_post(&body, &st))
@@ -920,6 +931,20 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
 
     if method == "GET" {
         if let Some(rest) = path_only.strip_prefix("/api/series/") {
+            if let Some(sid) = rest.strip_suffix("/sync-status") {
+                let sid = sid.to_string();
+                let st = state.clone();
+                let res = tokio::task::spawn_blocking(move || build_series_sync_status_json(&sid, &st))
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(val) = res {
+                    write_json(&mut stream, "200 OK", &val).await;
+                } else {
+                    write_json(&mut stream, "404 Not Found", &json!({"error": "not found"})).await;
+                }
+                return;
+            }
             if let Some(sid) = rest.strip_suffix("/download-plan") {
                 let sid = sid.to_string();
                 let st = state.clone();
@@ -1566,6 +1591,7 @@ fn build_home_json(state: &ServerState) -> Value {
             crate::app::library::recursive_folder_stats(dir, &snap.tracker, 5);
         let updated_at = updated_at.max(tf.map(|f| f.updated_at).unwrap_or(0));
         let is_fav = snap.favorites.contains(&fk);
+        let is_pinned = snap.tracker.is_folder_pinned(dir);
         let section =
             if aether_core::is_under_root_or_work(dir, &snap.novel_roots, &snap.novel_works) {
                 "novels"
@@ -1582,13 +1608,26 @@ fn build_home_json(state: &ServerState) -> Value {
                 "total_chapters": total_chapters,
                 "updated_at": updated_at,
                 "is_favorite": is_fav,
+                "is_pinned": is_pinned,
                 "is_archived": true,
             }));
             continue;
         }
 
         if !in_prog_keys.contains(&fk) && completed_count > 0 {
-            let last_done_idx = entries.iter().rposition(|e| e.completed);
+            let last_done_idx = tf
+                .and_then(|f| f.last_chapter_key.as_deref())
+                .and_then(|lk| entries.iter().position(|e| e.chapter_key == lk))
+                .filter(|&i| entries[i].completed)
+                .or_else(|| {
+                    entries.iter().rposition(|e| {
+                        e.completed
+                            && !tf
+                                .and_then(|f| f.chapters.get(&e.chapter_key))
+                                .map(|c| c.is_peek)
+                                .unwrap_or(false)
+                    })
+                });
             let next_e = last_done_idx
                 .and_then(|i| entries.iter().skip(i + 1).find(|e| !e.completed))
                 .or_else(|| entries.iter().find(|e| !e.completed));
@@ -1677,10 +1716,34 @@ fn build_home_json(state: &ServerState) -> Value {
             "total_chapters": total_chapters,
             "updated_at": updated_at,
             "is_favorite": is_fav,
+            "is_pinned": is_pinned,
         }));
     }
     next_up_items.sort_by(|a, b| b.0.cmp(&a.0));
     new_chapter_items.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let pinned_series: Vec<Value> = snap
+        .tracker
+        .pinned_folders_sorted()
+        .into_iter()
+        .filter_map(|pf| {
+            let dir = Path::new(&pf.folder_path);
+            let fk = LibraryTracker::canonical_folder_key(dir);
+            let sid = id_by_key.get(&fk)?;
+            let section =
+                if aether_core::is_under_root_or_work(dir, &snap.novel_roots, &snap.novel_works) {
+                    "novels"
+                } else {
+                    "manga"
+                };
+            Some(json!({
+                "id": sid,
+                "name": pf.display_name,
+                "section": section,
+                "is_archived": is_archived_in_cfg(&snap.cfg, dir),
+            }))
+        })
+        .collect();
 
     let history_count = snap.tracker.history.len();
     let mummified_count = aether_core::MummifiedStore::load().chapters.len();
@@ -1716,6 +1779,7 @@ fn build_home_json(state: &ServerState) -> Value {
         "next_up": next_up_items.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "new_chapters": new_chapter_items.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "series": series_json,
+        "pinned_series": pinned_series,
         "archived": archived_json,
         "favorite_chapters": fav_chapters_json,
         "history_count": history_count,
@@ -2010,14 +2074,31 @@ fn build_series_json(sid: &str, state: &ServerState) -> Option<Value> {
     let (completed_count, total_chapters, _, _) =
         crate::app::library::recursive_folder_stats(&dir, &snap.tracker, 5);
 
-    let resume_key = snap
-        .tracker
-        .get_folder(&dir)
+    let tf = snap.tracker.get_folder(&dir);
+    let resume_key = tf
         .and_then(|f| f.last_chapter_key.clone())
         .filter(|k| {
             entries
                 .iter()
                 .any(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder && &e.chapter_key == k)
+        })
+        .or_else(|| {
+            let last_non_peek_done = entries.iter().rposition(|e| {
+                e.kind != crate::app::messages::LibraryItemKind::SubFolder
+                    && e.completed
+                    && !tf
+                        .and_then(|f| f.chapters.get(&e.chapter_key))
+                        .map(|c| c.is_peek)
+                        .unwrap_or(false)
+            });
+            last_non_peek_done
+                .and_then(|i| {
+                    entries
+                        .iter()
+                        .skip(i + 1)
+                        .find(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder && !e.completed)
+                })
+                .map(|e| e.chapter_key.clone())
         })
         .or_else(|| {
             entries
@@ -2079,6 +2160,7 @@ fn build_series_json(sid: &str, state: &ServerState) -> Option<Value> {
         "parent_id": parent_id,
         "name": name,
         "is_favorite": snap.favorites.contains(&fk),
+        "is_pinned": snap.tracker.is_folder_pinned(&dir),
         "default_grid_filter": match snap.cfg.default_grid_filter {
             aether_core::DefaultGridFilter::All => "all",
             aether_core::DefaultGridFilter::Unread => "unread",
@@ -2313,6 +2395,90 @@ fn render_chapter_cover_jpeg(
     None
 }
 
+fn chapter_num_label(title: &str, one_based_idx: usize) -> String {
+    let (ext_vol, ext_ch) = aether_core::extract_volume_and_chapter_numbers(title);
+    ext_ch.or(ext_vol).unwrap_or_else(|| {
+        let b = extract_chapter_badge(title, one_based_idx);
+        b.strip_prefix('#').unwrap_or(&b).to_string()
+    })
+}
+
+fn build_series_sync_status_from_tracker(
+    dir: &Path,
+    readable: &[crate::app::messages::LibraryEntry],
+    tracker: &LibraryTracker,
+) -> Value {
+    let Some(folder) = tracker.get_folder(dir) else {
+        return json!({
+            "series_updated_at": 0,
+            "last_chapter_key": Value::Null,
+            "resume_chapter_key": Value::Null,
+        });
+    };
+    let last_key = folder.last_chapter_key.clone();
+    let last_pos = last_key
+        .as_deref()
+        .and_then(|lk| readable.iter().position(|e| e.chapter_key == lk));
+    let last_entry = last_pos.and_then(|i| readable.get(i));
+    let last_ch_prog = last_key.as_deref().and_then(|lk| folder.chapters.get(lk));
+    let last_completed = last_ch_prog.map(|c| c.completed).unwrap_or(false);
+    let last_page = last_ch_prog.map(|c| c.page).unwrap_or(folder.last_page);
+    let last_total = last_ch_prog
+        .map(|c| c.total_pages)
+        .unwrap_or(folder.last_total_pages);
+    let last_title = last_entry
+        .map(|e| e.title.clone())
+        .or_else(|| folder.last_chapter_title.clone())
+        .or_else(|| last_key.clone())
+        .unwrap_or_default();
+    let last_num = chapter_num_label(&last_title, last_pos.map(|i| i + 1).unwrap_or(0));
+
+    let (resume_key, resume_title, resume_num, resume_page, last_finished) =
+        if last_completed {
+            if let Some(next_e) = last_pos.and_then(|i| readable.get(i + 1)) {
+                let npos = last_pos.unwrap_or(0) + 2;
+                (
+                    Some(next_e.chapter_key.clone()),
+                    next_e.title.clone(),
+                    chapter_num_label(&next_e.title, npos),
+                    0usize,
+                    true,
+                )
+            } else {
+                (last_key.clone(), last_title.clone(), last_num.clone(), last_page, true)
+            }
+        } else {
+            (last_key.clone(), last_title.clone(), last_num.clone(), last_page, false)
+        };
+
+    json!({
+        "series_updated_at": folder.updated_at,
+        "last_chapter_key": last_key,
+        "last_chapter_title": last_title,
+        "last_chapter_num": last_num,
+        "last_page": last_page,
+        "last_total_pages": last_total,
+        "last_completed": last_completed,
+        "last_finished": last_finished,
+        "last_device": folder.last_device,
+        "last_session_id": folder.last_session_id,
+        "resume_chapter_key": resume_key,
+        "resume_chapter_title": resume_title,
+        "resume_chapter_num": resume_num,
+        "resume_page": resume_page,
+    })
+}
+
+fn build_series_sync_status_json(sid: &str, state: &ServerState) -> Option<Value> {
+    let snap = state.snapshot();
+    let (dir, _, entries) = filtered_series_entries(sid, &snap)?;
+    let readable: Vec<_> = entries
+        .into_iter()
+        .filter(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder)
+        .collect();
+    Some(build_series_sync_status_from_tracker(&dir, &readable, &snap.tracker))
+}
+
 fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<Value> {
     let snap = state.snapshot();
     let (dir, series_name, entries) = filtered_series_entries(sid, &snap)?;
@@ -2349,12 +2515,31 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
         .and_then(|i| readable.get(i))
         .map(|e| e.chapter_key.clone());
     let next_key = readable.get(pos + 1).map(|e| e.chapter_key.clone());
+    let chapter_num = chapter_num_label(&entry.title, pos + 1);
 
-    let (ext_vol, ext_ch) = aether_core::extract_volume_and_chapter_numbers(&entry.title);
-    let chapter_num = ext_ch.or(ext_vol).unwrap_or_else(|| {
-        let b = extract_chapter_badge(&entry.title, pos + 1);
-        b.strip_prefix('#').unwrap_or(&b).to_string()
-    });
+    let ordered_keys: Vec<String> = readable.iter().map(|e| e.chapter_key.clone()).collect();
+    let folder = snap.tracker.get_folder(&dir);
+    let series_updated_at = folder.map(|f| f.updated_at).unwrap_or(0);
+    let is_peek_ahead = snap
+        .tracker
+        .is_far_ahead_peek(&dir, ch_key, &ordered_keys);
+    let frontier_idx = snap.tracker.reading_frontier_index(&dir, &ordered_keys);
+    let (frontier_key, frontier_title, frontier_num, frontier_page) =
+        if let Some(fi) = frontier_idx.and_then(|i| readable.get(i).map(|e| (i, e))) {
+            let f_prog = folder.and_then(|f| f.chapters.get(&fi.1.chapter_key));
+            let f_pg = f_prog
+                .map(|c| c.page)
+                .or_else(|| folder.map(|f| f.last_page))
+                .unwrap_or(0);
+            (
+                Some(fi.1.chapter_key.clone()),
+                Some(fi.1.title.clone()),
+                Some(chapter_num_label(&fi.1.title, fi.0 + 1)),
+                f_pg,
+            )
+        } else {
+            (None, None, None, 0)
+        };
 
     let mum_store = aether_core::MummifiedStore::load();
     let is_mummified = mum_store.is_path_mummified(&fp);
@@ -2362,6 +2547,7 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
     Some(json!({
         "title": entry.title,
         "chapter_num": chapter_num,
+        "chapter_index": pos,
         "series_name": series_name,
         "page_count": page_count,
         "page": entry.saved_page.unwrap_or(0).min(page_count.saturating_sub(1)),
@@ -2370,6 +2556,12 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
         "next_key": next_key,
         "format": format,
         "is_mummified": is_mummified,
+        "series_updated_at": series_updated_at,
+        "is_peek_ahead": is_peek_ahead,
+        "frontier_chapter_key": frontier_key,
+        "frontier_chapter_title": frontier_title,
+        "frontier_chapter_num": frontier_num,
+        "frontier_page": frontier_page,
     }))
 }
 
@@ -2439,33 +2631,57 @@ fn serve_chapter_page(
     Some(("image/jpeg", jpeg))
 }
 
-fn handle_progress_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
-    let Ok(val) = serde_json::from_slice::<Value>(body) else {
-        return false;
-    };
-    let Some(sid) = val.get("series_id").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(ch_key) = val.get("ch_key").and_then(Value::as_str) else {
-        return false;
-    };
+fn handle_progress_post(body: &[u8], ua: &str, state: &ServerState) -> Option<Value> {
+    let val = serde_json::from_slice::<Value>(body).ok()?;
+    let sid = val.get("series_id").and_then(Value::as_str)?;
+    let ch_key = val.get("ch_key").and_then(Value::as_str)?;
     let page = val.get("page").and_then(Value::as_u64).unwrap_or(0) as usize;
     let total_pages = val.get("total_pages").and_then(Value::as_u64).unwrap_or(0) as usize;
     let completed = val.get("completed").and_then(Value::as_bool).unwrap_or(false);
+    let client_session_at = val.get("client_session_at").and_then(Value::as_u64);
+    let session_id = val.get("session_id").and_then(Value::as_str);
+    let force_set_current = val
+        .get("force_set_current")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let device = detect_device_label(ua, val.get("device").and_then(Value::as_str));
 
     let _guard = state.write_lock.lock();
     let snap = state.snapshot();
-    let Some((dir, _)) = resolve_folder_by_sid(sid, &snap) else {
-        return false;
-    };
-    let Some(fp) = safe_chapter_join(&dir, ch_key) else {
-        return false;
-    };
+    let (dir, _, entries) = filtered_series_entries(sid, &snap)?;
+    let readable: Vec<_> = entries
+        .into_iter()
+        .filter(|e| e.kind != crate::app::messages::LibraryItemKind::SubFolder)
+        .collect();
+    let ordered_keys: Vec<String> = readable.iter().map(|e| e.chapter_key.clone()).collect();
+    let fp = safe_chapter_join(&dir, ch_key)?;
 
     let mut tracker = LibraryTracker::load();
     tracker.ensure_tracked_folder(&dir);
-    tracker.record_progress_with_device(&dir, &fp, page, total_pages, completed, Some(&device));
+    let outcome = tracker.record_progress_smart(
+        &dir,
+        &fp,
+        page,
+        total_pages,
+        completed,
+        Some(&device),
+        &ordered_keys,
+        client_session_at,
+        session_id,
+        force_set_current,
+    );
+
+    if outcome.stale_rejected {
+        let latest = build_series_sync_status_from_tracker(&dir, &readable, &tracker);
+        return Some(json!({
+            "ok": true,
+            "stale": true,
+            "is_peek_ahead": false,
+            "series_updated_at": outcome.series_updated_at,
+            "latest": latest,
+        }));
+    }
+
     if let Some(kind) = library_item_kind_for_path(&fp) {
         if let Some(tf) = ensure_history_thumb_jpeg(&fp, kind, &state.image_engine) {
             let fk = LibraryTracker::canonical_folder_key(&dir);
@@ -2479,7 +2695,26 @@ fn handle_progress_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
         .unwrap_or((completed, current_unix_secs()));
     sync_chapter_progress_to_find(&fp, page, total_pages, is_done, ts);
     state.invalidate_snapshot();
-    true
+    Some(json!({
+        "ok": true,
+        "stale": false,
+        "is_peek_ahead": outcome.is_peek_ahead,
+        "frontier_updated": outcome.frontier_updated,
+        "series_updated_at": outcome.series_updated_at,
+    }))
+}
+
+fn handle_pin_post(body: &[u8], state: &ServerState) -> Option<bool> {
+    let val = serde_json::from_slice::<Value>(body).ok()?;
+    let sid = val.get("series_id").and_then(Value::as_str)?;
+    let _guard = state.write_lock.lock();
+    let snap = state.snapshot();
+    let (dir, _) = resolve_folder_by_sid(sid, &snap)?;
+    let mut tracker = LibraryTracker::load();
+    let now_pinned = tracker.toggle_pin_folder(&dir);
+    let _ = tracker.save();
+    state.invalidate_snapshot();
+    Some(now_pinned)
 }
 
 fn handle_blur_unread_post(body: &[u8], state: &ServerState) -> Option<bool> {
@@ -2691,9 +2926,12 @@ fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
             let (pg, tot) = if let Some(folder) = tracker.folders.get_mut(fk) {
                 let ch = folder.chapters.entry(ck.to_string()).or_default();
                 ch.completed = completed;
-                if completed && ch.total_pages > 0 {
-                    ch.page = ch.total_pages.saturating_sub(1);
-                } else if !completed {
+                if completed {
+                    ch.is_peek = false;
+                    if ch.total_pages > 0 {
+                        ch.page = ch.total_pages.saturating_sub(1);
+                    }
+                } else {
                     ch.page = 0;
                     ch.total_pages = 0;
                     if folder.last_chapter_key.as_deref() == Some(ck) {
@@ -2758,9 +2996,12 @@ fn handle_mark_read_post(body: &[u8], ua: &str, state: &ServerState) -> bool {
         let (pg, tot) = if let Some(folder) = tracker.folders.get_mut(&fk) {
             let ch = folder.chapters.entry(ch_key.to_string()).or_default();
             ch.completed = completed;
-            if completed && ch.total_pages > 0 {
-                ch.page = ch.total_pages.saturating_sub(1);
-            } else if !completed {
+            if completed {
+                ch.is_peek = false;
+                if ch.total_pages > 0 {
+                    ch.page = ch.total_pages.saturating_sub(1);
+                }
+            } else {
                 ch.page = 0;
                 ch.total_pages = 0;
                 if folder.last_chapter_key.as_deref() == Some(ch_key) {

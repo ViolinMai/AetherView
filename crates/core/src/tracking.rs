@@ -32,6 +32,7 @@ pub struct ChapterProgress {
     pub completed: bool,
     pub updated_at: u64,
     pub device: Option<String>,
+    pub is_peek: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -49,7 +50,17 @@ pub struct TrackedFolder {
     pub saved_zoom: Option<f32>,
     pub updated_at: u64,
     pub last_device: Option<String>,
+    pub last_session_id: Option<String>,
     pub chapters: HashMap<String, ChapterProgress>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SmartProgressOutcome {
+    pub newly_completed: bool,
+    pub stale_rejected: bool,
+    pub is_peek_ahead: bool,
+    pub frontier_updated: bool,
+    pub series_updated_at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -767,11 +778,11 @@ impl LibraryTracker {
                 }
             }
 
-            // Fallback: most recently updated non-completed chapter with progress
+            // Fallback: most recently updated non-completed, non-peek chapter with progress
             if chosen.is_none() {
                 let mut best: Option<(String, usize, usize, u64)> = None;
                 for (ch_key, ch) in &folder.chapters {
-                    if ch.completed || (ch.page == 0 && ch.total_pages == 0) {
+                    if ch.completed || ch.is_peek || (ch.page == 0 && ch.total_pages == 0) {
                         continue;
                     }
                     let p = dir.join(ch_key);
@@ -879,6 +890,65 @@ impl LibraryTracker {
         )
     }
 
+    /// Returns the index of the current reading frontier inside `ordered_chapter_keys`.
+    /// Prefers `last_chapter_key`, otherwise the highest completed non-peek chapter,
+    /// otherwise the highest in-progress non-peek chapter.
+    pub fn reading_frontier_index(
+        &self,
+        dir: &Path,
+        ordered_chapter_keys: &[String],
+    ) -> Option<usize> {
+        let folder = self.get_folder(dir)?;
+        if let Some(last_key) = folder.last_chapter_key.as_deref() {
+            if let Some(idx) = ordered_chapter_keys.iter().position(|k| k == last_key) {
+                return Some(idx);
+            }
+        }
+        if let Some(idx) = ordered_chapter_keys.iter().rposition(|k| {
+            folder
+                .chapters
+                .get(k)
+                .map(|c| c.completed && !c.is_peek)
+                .unwrap_or(false)
+        }) {
+            return Some(idx);
+        }
+        ordered_chapter_keys.iter().rposition(|k| {
+            folder
+                .chapters
+                .get(k)
+                .map(|c| !c.is_peek && (c.page > 0 || c.total_pages > 0))
+                .unwrap_or(false)
+        })
+    }
+
+    /// Returns `true` when `chapter_key` jumps > 3 chapters ahead of the current reading
+    /// frontier over at least 3 unread intermediate chapters.
+    pub fn is_far_ahead_peek(
+        &self,
+        dir: &Path,
+        chapter_key: &str,
+        ordered_chapter_keys: &[String],
+    ) -> bool {
+        let Some(folder) = self.get_folder(dir) else {
+            return false;
+        };
+        let Some(anchor_idx) = self.reading_frontier_index(dir, ordered_chapter_keys) else {
+            return false;
+        };
+        let Some(target_idx) = ordered_chapter_keys.iter().position(|k| k == chapter_key) else {
+            return false;
+        };
+        if target_idx <= anchor_idx + 3 {
+            return false;
+        }
+        let unread_between = ordered_chapter_keys[(anchor_idx + 1)..target_idx]
+            .iter()
+            .filter(|k| !folder.chapters.get(*k).map(|c| c.completed).unwrap_or(false))
+            .count();
+        unread_between >= 3
+    }
+
     pub fn record_progress_with_device(
         &mut self,
         dir: &Path,
@@ -888,12 +958,41 @@ impl LibraryTracker {
         force_completed: bool,
         device: Option<&str>,
     ) -> bool {
+        self.record_progress_smart(
+            dir,
+            entry_path,
+            page,
+            total_pages,
+            force_completed,
+            device,
+            &[],
+            None,
+            None,
+            false,
+        )
+        .newly_completed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_progress_smart(
+        &mut self,
+        dir: &Path,
+        entry_path: &Path,
+        page: usize,
+        total_pages: usize,
+        force_completed: bool,
+        device: Option<&str>,
+        ordered_chapter_keys: &[String],
+        client_session_at: Option<u64>,
+        client_session_id: Option<&str>,
+        force_set_current: bool,
+    ) -> SmartProgressOutcome {
         let folder_key = Self::canonical_folder_key(dir);
         let Some(folder) = self.folders.get_mut(&folder_key) else {
-            return false;
+            return SmartProgressOutcome::default();
         };
         if !folder.tracked {
-            return false;
+            return SmartProgressOutcome::default();
         }
 
         let ts = now_unix_secs();
@@ -903,7 +1002,91 @@ impl LibraryTracker {
         } else {
             page
         };
-        let dev_owned = device.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let dev_owned = device
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let sess_owned = client_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let anchor_idx = folder
+            .last_chapter_key
+            .as_deref()
+            .and_then(|lk| ordered_chapter_keys.iter().position(|k| k == lk))
+            .or_else(|| {
+                ordered_chapter_keys.iter().rposition(|k| {
+                    folder
+                        .chapters
+                        .get(k)
+                        .map(|c| c.completed && !c.is_peek)
+                        .unwrap_or(false)
+                })
+            })
+            .or_else(|| {
+                ordered_chapter_keys.iter().rposition(|k| {
+                    folder
+                        .chapters
+                        .get(k)
+                        .map(|c| !c.is_peek && (c.page > 0 || c.total_pages > 0))
+                        .unwrap_or(false)
+                })
+            });
+        let target_idx = ordered_chapter_keys.iter().position(|k| k == &ch_key);
+
+        // Stale cross-device guard: prevent a sleeping/stale tab from overwriting newer progress.
+        let different_session = sess_owned.is_some()
+            && folder.last_session_id.is_some()
+            && folder.last_session_id.as_deref() != sess_owned.as_deref();
+        let different_device = dev_owned.is_some()
+            && folder.last_device.is_some()
+            && folder.last_device.as_deref() != dev_owned.as_deref();
+        let server_is_newer = client_session_at
+            .map(|sat| sat > 0 && folder.updated_at > sat)
+            .unwrap_or(false);
+        let same_as_last = folder.last_chapter_key.as_deref() == Some(ch_key.as_str());
+
+        if !force_set_current
+            && server_is_newer
+            && (different_session || different_device || !same_as_last)
+        {
+            let advances_same_chapter = same_as_last && clamped_page > folder.last_page;
+            let advances_sequentially = match (anchor_idx, target_idx) {
+                (Some(a), Some(t)) => t > a && t <= a + 3,
+                _ => false,
+            };
+            if !advances_same_chapter && !advances_sequentially {
+                return SmartProgressOutcome {
+                    stale_rejected: true,
+                    series_updated_at: folder.updated_at,
+                    ..Default::default()
+                };
+            }
+        }
+
+        let peek_ahead = !force_set_current
+            && match (anchor_idx, target_idx) {
+                (Some(a), Some(t)) if t > a + 3 => {
+                    let unread_between = ordered_chapter_keys[(a + 1)..t]
+                        .iter()
+                        .filter(|k| {
+                            !folder
+                                .chapters
+                                .get(*k)
+                                .map(|c| c.completed)
+                                .unwrap_or(false)
+                        })
+                        .count();
+                    unread_between >= 3
+                }
+                _ => false,
+            };
+        let reading_earlier = !force_set_current
+            && match (anchor_idx, target_idx) {
+                (Some(a), Some(t)) => t < a,
+                _ => false,
+            };
 
         let ch = folder.chapters.entry(ch_key.clone()).or_default();
         let was_completed = ch.completed;
@@ -917,13 +1100,19 @@ impl LibraryTracker {
         if dev_owned.is_some() {
             ch.device = dev_owned.clone();
         }
+        ch.is_peek = if force_set_current {
+            false
+        } else {
+            peek_ahead
+        };
 
         let completed_now = ch.completed;
         let total_now = ch.total_pages;
 
-        // If this chapter was already completed and the user didn't mark it unread,
-        // avoid corrupting its saved history timestamp/page/order on re-read.
-        if !was_completed {
+        let should_update_frontier =
+            force_set_current || (!was_completed && !peek_ahead && !reading_earlier);
+        let mut frontier_updated = false;
+        if should_update_frontier {
             folder.last_chapter_key = Some(ch_key.clone());
             folder.last_chapter_title = entry_path
                 .file_stem()
@@ -935,7 +1124,12 @@ impl LibraryTracker {
             if dev_owned.is_some() {
                 folder.last_device = dev_owned.clone();
             }
+            if sess_owned.is_some() {
+                folder.last_session_id = sess_owned;
+            }
+            frontier_updated = true;
         }
+        let series_updated_at = folder.updated_at;
 
         let has_completed_history = self
             .history
@@ -954,7 +1148,13 @@ impl LibraryTracker {
             );
         }
 
-        !was_completed && completed_now
+        SmartProgressOutcome {
+            newly_completed: !was_completed && completed_now,
+            stale_rejected: false,
+            is_peek_ahead: peek_ahead,
+            frontier_updated,
+            series_updated_at,
+        }
     }
 
     pub fn set_folder_zoom(&mut self, dir: &Path, zoom: f32) {
@@ -1231,5 +1431,291 @@ mod tests {
         assert_eq!(other.history.len(), 1);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn make_ordered_series(prefix: &str, count: usize) -> (PathBuf, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!("{prefix}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut keys = Vec::with_capacity(count);
+        for i in 1..=count {
+            let k = format!("Ch {i:02}.cbz");
+            fs::write(dir.join(&k), b"cbz").unwrap();
+            keys.push(k);
+        }
+        (dir, keys)
+    }
+
+    #[test]
+    fn stale_device_wakeup_cannot_overwrite_newer_progress() {
+        let (dir, keys) = make_ordered_series("aether_stale_ch", 35);
+        let mut tracker = LibraryTracker::default();
+        tracker.ensure_tracked_folder(&dir);
+
+        // iPad opens Ch 20
+        let r1 = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 20.cbz"),
+            5,
+            20,
+            false,
+            Some("iPad"),
+            &keys,
+            Some(0),
+            Some("sess_ipad"),
+            false,
+        );
+        assert!(!r1.stale_rejected);
+        let ipad_session_at = r1.series_updated_at.saturating_sub(10);
+
+        // iPhone advances to Ch 30 (newer timestamp)
+        let r2 = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 30.cbz"),
+            10,
+            20,
+            false,
+            Some("iPhone"),
+            &keys,
+            Some(r1.series_updated_at),
+            Some("sess_iphone"),
+            true,
+        );
+        assert!(!r2.stale_rejected);
+        assert_eq!(
+            tracker.get_folder(&dir).unwrap().last_chapter_key.as_deref(),
+            Some("Ch 30.cbz")
+        );
+
+        // Sleeping iPad wakes up and posts Ch 20 with stale session timestamp
+        let r3 = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 20.cbz"),
+            6,
+            20,
+            false,
+            Some("iPad"),
+            &keys,
+            Some(ipad_session_at),
+            Some("sess_ipad"),
+            false,
+        );
+        assert!(r3.stale_rejected);
+        let folder = tracker.get_folder(&dir).unwrap();
+        assert_eq!(folder.last_chapter_key.as_deref(), Some("Ch 30.cbz"));
+        assert_eq!(folder.last_page, 10);
+        assert_eq!(folder.last_device.as_deref(), Some("iPhone"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_device_same_chapter_cannot_regress_page() {
+        let (dir, keys) = make_ordered_series("aether_stale_pg", 25);
+        let mut tracker = LibraryTracker::default();
+        tracker.ensure_tracked_folder(&dir);
+
+        let r1 = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 20.cbz"),
+            15,
+            20,
+            false,
+            Some("iPhone"),
+            &keys,
+            Some(0),
+            Some("sess_iphone"),
+            false,
+        );
+        let stale_ts = r1.series_updated_at.saturating_sub(5);
+
+        let r2 = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 20.cbz"),
+            4,
+            20,
+            false,
+            Some("iPad"),
+            &keys,
+            Some(stale_ts),
+            Some("sess_ipad"),
+            false,
+        );
+        assert!(r2.stale_rejected);
+        assert_eq!(tracker.get_folder(&dir).unwrap().last_page, 15);
+        assert_eq!(
+            tracker.chapter_progress(&dir, &dir.join("Ch 20.cbz")).unwrap().page,
+            15
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peeking_far_ahead_does_not_corrupt_frontier() {
+        let (dir, keys) = make_ordered_series("aether_peek", 75);
+        let mut tracker = LibraryTracker::default();
+        tracker.ensure_tracked_folder(&dir);
+
+        // User reads up to Ch 30 P.8
+        tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 30.cbz"),
+            8,
+            20,
+            false,
+            Some("iPad"),
+            &keys,
+            None,
+            Some("sess_1"),
+            false,
+        );
+        assert!(tracker.is_far_ahead_peek(&dir, "Ch 70.cbz", &keys));
+        assert!(!tracker.is_far_ahead_peek(&dir, "Ch 31.cbz", &keys));
+
+        // Peek ahead at Ch 70 (and even hit the last page)
+        let peek_res = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 70.cbz"),
+            19,
+            20,
+            true,
+            Some("iPhone"),
+            &keys,
+            None,
+            Some("sess_2"),
+            false,
+        );
+        assert!(peek_res.is_peek_ahead);
+        assert!(!peek_res.frontier_updated);
+        assert_eq!(
+            tracker.get_folder(&dir).unwrap().last_chapter_key.as_deref(),
+            Some("Ch 30.cbz")
+        );
+        assert!(tracker.chapter_progress(&dir, &dir.join("Ch 70.cbz")).unwrap().is_peek);
+
+        // Resume item must still point to Ch 30!
+        let res = tracker.in_progress_resume_items();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].chapter_key, "Ch 30.cbz");
+
+        // Complete Ch 30 and peek Ch 72 in-progress — fallback must ignore peeked Ch 72
+        tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 30.cbz"),
+            19,
+            20,
+            true,
+            Some("iPad"),
+            &keys,
+            None,
+            Some("sess_1"),
+            false,
+        );
+        tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 72.cbz"),
+            5,
+            20,
+            false,
+            Some("iPhone"),
+            &keys,
+            None,
+            Some("sess_2"),
+            false,
+        );
+        assert!(tracker.chapter_progress(&dir, &dir.join("Ch 72.cbz")).unwrap().is_peek);
+        assert!(tracker.in_progress_resume_items().is_empty());
+
+        // Explicitly moving frontier to Ch 70 clears is_peek and updates last_chapter_key
+        let promoted = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 70.cbz"),
+            2,
+            20,
+            false,
+            Some("iPhone"),
+            &keys,
+            None,
+            Some("sess_2"),
+            true,
+        );
+        assert!(promoted.frontier_updated);
+        assert_eq!(
+            tracker.get_folder(&dir).unwrap().last_chapter_key.as_deref(),
+            Some("Ch 70.cbz")
+        );
+        assert!(!tracker.chapter_progress(&dir, &dir.join("Ch 70.cbz")).unwrap().is_peek);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_series_starting_at_ch50_sets_frontier_normally() {
+        let (dir, keys) = make_ordered_series("aether_start50", 60);
+        let mut tracker = LibraryTracker::default();
+        tracker.ensure_tracked_folder(&dir);
+        assert!(!tracker.is_far_ahead_peek(&dir, "Ch 50.cbz", &keys));
+
+        let res = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 50.cbz"),
+            4,
+            20,
+            false,
+            Some("iPad"),
+            &keys,
+            None,
+            Some("sess_1"),
+            false,
+        );
+        assert!(!res.is_peek_ahead);
+        assert!(res.frontier_updated);
+        assert_eq!(
+            tracker.get_folder(&dir).unwrap().last_chapter_key.as_deref(),
+            Some("Ch 50.cbz")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rereading_earlier_chapter_keeps_frontier() {
+        let (dir, keys) = make_ordered_series("aether_reread", 35);
+        let mut tracker = LibraryTracker::default();
+        tracker.ensure_tracked_folder(&dir);
+
+        tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 30.cbz"),
+            7,
+            20,
+            false,
+            Some("PC"),
+            &keys,
+            None,
+            Some("sess_pc"),
+            false,
+        );
+        let res = tracker.record_progress_smart(
+            &dir,
+            &dir.join("Ch 12.cbz"),
+            3,
+            20,
+            false,
+            Some("PC"),
+            &keys,
+            None,
+            Some("sess_pc"),
+            false,
+        );
+        assert!(!res.is_peek_ahead);
+        assert!(!res.frontier_updated);
+        assert_eq!(
+            tracker.get_folder(&dir).unwrap().last_chapter_key.as_deref(),
+            Some("Ch 30.cbz")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

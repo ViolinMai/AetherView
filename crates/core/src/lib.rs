@@ -32,6 +32,6 @@ pub use scheduler::{SharedScheduler, TaskPriority, TaskScheduler};
 pub use tracking::{
     format_relative_with_device, format_unix_iso, populate_history_metadata, ChapterProgress,
     FinishedChapterSummary, HistoryExportEnvelope, LibraryTracker, ReadingHistoryEntry,
-    ResumeSeriesItem, TrackedFolder,
+    ResumeSeriesItem, SmartProgressOutcome, TrackedFolder,
 };
 pub use types::*;

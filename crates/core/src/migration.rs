@@ -763,6 +763,7 @@ mod tests {
                 completed: false,
                 updated_at: 1000,
                 device: None,
+                is_peek: false,
             },
         );
         tracker.folders.insert(old_key.clone(), tf);

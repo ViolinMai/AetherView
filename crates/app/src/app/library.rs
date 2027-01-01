@@ -1237,9 +1237,27 @@ impl AetherApp {
             _ => return,
         };
 
-        let newly_completed =
-            self.tracker
-                .record_progress(&root, &entry_path, page, total_pages, force_completed);
+        let ordered_keys: Vec<String> = self
+            .library_items
+            .iter()
+            .filter(|e| e.kind != LibraryItemKind::SubFolder)
+            .map(|e| e.chapter_key.clone())
+            .collect();
+        let newly_completed = self
+            .tracker
+            .record_progress_smart(
+                &root,
+                &entry_path,
+                page,
+                total_pages,
+                force_completed,
+                Some("PC"),
+                &ordered_keys,
+                None,
+                None,
+                false,
+            )
+            .newly_completed;
 
         let mut is_completed = force_completed || (total_pages > 0 && page + 1 >= total_pages);
         let mut updated_at = aether_core::tracking::current_unix_secs();
