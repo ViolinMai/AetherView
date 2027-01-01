@@ -107,6 +107,9 @@ AetherMuHandle *aether_mu_open(const char *path, size_t max_store_bytes) {
     fz_try(ctx) {
         fz_register_document_handlers(ctx);
         doc = fz_open_document(ctx, path);
+        if (fz_is_document_reflowable(ctx, doc)) {
+            fz_layout_document(ctx, doc, 595.0f, 842.0f, 13.0f);
+        }
         page_count = fz_count_pages(ctx, doc);
     }
     fz_catch(ctx) {

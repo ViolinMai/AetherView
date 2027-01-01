@@ -20,6 +20,7 @@ pub enum DetectedFormat {
     Heic,
     JpegXl,
     Pdf,
+    Epub,
     Cbz,
     Raw,
 }
@@ -201,6 +202,16 @@ impl FormatRegistry {
                     supports_shrink_on_load: true,
                 },
                 DecoderCapability {
+                    format: DetectedFormat::Epub,
+                    name: "EPUB eBook",
+                    extensions: &["epub"],
+                    supports_animation: false,
+                    supports_alpha: true,
+                    supports_color_profile: true,
+                    supports_high_bit_depth: false,
+                    supports_shrink_on_load: true,
+                },
+                DecoderCapability {
                     format: DetectedFormat::Cbz,
                     name: "CBZ Comic Archive",
                     extensions: &["cbz"],
@@ -226,9 +237,12 @@ impl FormatRegistry {
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
 
-        // Check CBZ explicitly before generic ZIP
+        // Check CBZ / EPUB explicitly before generic ZIP
         if ext == "cbz" && header.len() >= 4 && &header[0..4] == b"PK\x03\x04" {
             return Some(DetectedFormat::Cbz);
+        }
+        if ext == "epub" {
+            return Some(DetectedFormat::Epub);
         }
 
         if header.len() >= 5 && &header[0..5] == b"%PDF-" {
@@ -306,6 +320,7 @@ impl FormatRegistry {
             "heic" | "heif" => Some(DetectedFormat::Heic),
             "jxl" => Some(DetectedFormat::JpegXl),
             "pdf" => Some(DetectedFormat::Pdf),
+            "epub" => Some(DetectedFormat::Epub),
             "cbz" => Some(DetectedFormat::Cbz),
             "dng" | "cr2" | "nef" | "arw" => Some(DetectedFormat::Raw),
             _ => None,

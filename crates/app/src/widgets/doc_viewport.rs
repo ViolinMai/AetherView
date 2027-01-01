@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 const SCROLLBAR_TRACK_WIDTH: f32 = 14.0;
 const SCROLLBAR_MIN_THUMB: f32 = 38.0;
 pub const CHAPTER_FOOTER_HEIGHT: f64 = 176.0;
+pub const ENDLESS_DIVIDER_HEIGHT: f64 = 28.0;
 
 /// Ultra-fast `f64` sparse virtual layout engine capable of indexing 300,000+ pages
 /// in < 1 microsecond with near-zero RAM overhead.
@@ -190,6 +191,7 @@ pub struct DocumentViewport<'a> {
     pub endless_next_default_aspect: f32,
     pub endless_next_aspect_overrides: Option<&'a BTreeMap<usize, f32>>,
     pub endless_next_textures: Option<&'a HashMap<usize, (u32, CachedGpuSurface)>>,
+    pub endless_next_divider_label: Option<String>,
 }
 
 impl<'a> DocumentViewport<'a> {
@@ -717,7 +719,10 @@ where
 
         let vlayout = self.effective_layout(bounds);
         let next_layout = self.endless_next_layout(bounds);
-        let next_extra = next_layout.as_ref().map(|nl| nl.total_height()).unwrap_or(0.0);
+        let next_extra = next_layout
+            .as_ref()
+            .map(|nl| ENDLESS_DIVIDER_HEIGHT + nl.total_height())
+            .unwrap_or(0.0);
         let footer_extra = if next_layout.is_none()
             && self.has_chapter_footer()
             && self.layout_mode == DocumentLayoutMode::ContinuousVertical
@@ -903,7 +908,10 @@ where
 
         let vlayout = self.effective_layout(bounds);
         let next_layout = self.endless_next_layout(bounds);
-        let next_extra = next_layout.as_ref().map(|nl| nl.total_height()).unwrap_or(0.0);
+        let next_extra = next_layout
+            .as_ref()
+            .map(|nl| ENDLESS_DIVIDER_HEIGHT + nl.total_height())
+            .unwrap_or(0.0);
         let footer_extra = if next_layout.is_none()
             && self.has_chapter_footer()
             && self.layout_mode == DocumentLayoutMode::ContinuousVertical
@@ -937,21 +945,73 @@ where
                     }
                 }
 
-                // Seamlessly render prefetched next chapter pages directly below the current chapter.
+                // Thin white chapter divider + prefetched next chapter pages directly below.
                 if let Some(nl) = &next_layout {
                     let view_bottom = self.scroll_y + bounds.height as f64;
                     if view_bottom > cur_total_h {
-                        let local_scroll = (self.scroll_y - cur_total_h).max(0.0);
-                        let local_bottom = view_bottom - cur_total_h;
-                        let local_h = (local_bottom - local_scroll).max(1.0);
-                        let (nf, nl_end) = nl.visible_range(local_scroll, local_h);
-                        let mut ny = cur_total_h + nl.page_top_y(nf);
-                        for idx in nf..=nl_end {
-                            let h = nl.page_height(idx) as f32;
-                            let screen_y = bounds.y + (ny - self.scroll_y) as f32;
-                            let rect = Rectangle::new(Point::new(base_x, screen_y), Size::new(page_w, h));
-                            self.draw_endless_next_page_card(renderer, idx, rect, viewport);
-                            ny += h as f64 + nl.gap;
+                        let div_top_y = bounds.y + (cur_total_h - self.scroll_y) as f32;
+                        let div_h = ENDLESS_DIVIDER_HEIGHT as f32;
+                        if div_top_y + div_h > bounds.y && div_top_y < bounds.y + bounds.height {
+                            let mid_y = div_top_y + div_h * 0.5;
+                            let label = self
+                                .endless_next_divider_label
+                                .as_deref()
+                                .unwrap_or("Next");
+                            let text_gap = (label.chars().count() as f32 * 8.0 + 24.0).clamp(44.0, page_w * 0.45);
+                            let line_w = ((page_w - text_gap) * 0.5).max(8.0);
+                            let line_col = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
+                            renderer.fill_quad(
+                                Quad {
+                                    bounds: Rectangle::new(
+                                        Point::new(base_x, mid_y - 0.5),
+                                        Size::new(line_w, 1.0),
+                                    ),
+                                    ..Default::default()
+                                },
+                                Background::Color(line_col),
+                            );
+                            renderer.fill_quad(
+                                Quad {
+                                    bounds: Rectangle::new(
+                                        Point::new(base_x + page_w - line_w, mid_y - 0.5),
+                                        Size::new(line_w, 1.0),
+                                    ),
+                                    ..Default::default()
+                                },
+                                Background::Color(line_col),
+                            );
+                            renderer.fill_text(
+                                Text {
+                                    content: label.to_string(),
+                                    bounds: Size::new(text_gap, div_h),
+                                    size: renderer.default_size() * 0.78,
+                                    line_height: LineHeight::default(),
+                                    font: renderer.default_font(),
+                                    horizontal_alignment: Horizontal::Center,
+                                    vertical_alignment: Vertical::Center,
+                                    shaping: Shaping::Advanced,
+                                    wrapping: Wrapping::None,
+                                },
+                                Point::new(base_x + page_w * 0.5, mid_y),
+                                Color::from_rgba(1.0, 1.0, 1.0, 0.9),
+                                *viewport,
+                            );
+                        }
+
+                        let next_origin_y = cur_total_h + ENDLESS_DIVIDER_HEIGHT;
+                        if view_bottom > next_origin_y {
+                            let local_scroll = (self.scroll_y - next_origin_y).max(0.0);
+                            let local_bottom = view_bottom - next_origin_y;
+                            let local_h = (local_bottom - local_scroll).max(1.0);
+                            let (nf, nl_end) = nl.visible_range(local_scroll, local_h);
+                            let mut ny = next_origin_y + nl.page_top_y(nf);
+                            for idx in nf..=nl_end {
+                                let h = nl.page_height(idx) as f32;
+                                let screen_y = bounds.y + (ny - self.scroll_y) as f32;
+                                let rect = Rectangle::new(Point::new(base_x, screen_y), Size::new(page_w, h));
+                                self.draw_endless_next_page_card(renderer, idx, rect, viewport);
+                                ny += h as f64 + nl.gap;
+                            }
                         }
                     }
                 }

@@ -1,8 +1,24 @@
 use super::messages::{ActiveContentType, DocumentLayoutMode, Message};
 use super::AetherApp;
 use crate::widgets::doc_viewport::{
-    compute_doc_page_width, VirtualDocLayout, CHAPTER_FOOTER_HEIGHT,
+    compute_doc_page_width, VirtualDocLayout, CHAPTER_FOOTER_HEIGHT, ENDLESS_DIVIDER_HEIGHT,
 };
+
+/// Returns a short display label for endless dividers & bottom HUD (e.g. `"48"`, `"Vol 3"`).
+pub fn short_chapter_number_label(title: &str) -> String {
+    let (vol, ch) = aether_core::extract_volume_and_chapter_numbers(title);
+    if let Some(c) = ch {
+        return c;
+    }
+    if let Some(v) = vol {
+        return format!("Vol {v}");
+    }
+    let badge = aether_core::extract_chapter_badge(title, 0);
+    badge
+        .strip_prefix('#')
+        .unwrap_or(&badge)
+        .to_string()
+}
 use aether_gpu::GpuResourceManager;
 use iced::widget::image::Handle as ImageHandle;
 use iced::Task;
@@ -110,7 +126,7 @@ impl AetherApp {
     fn doc_max_scroll(&self, layout: &VirtualDocLayout, vp_h: f32) -> f64 {
         let next_h = self.endless_next_total_height(self.doc_vp_width.max(200.0));
         let extra = if next_h > 0.0 {
-            next_h
+            ENDLESS_DIVIDER_HEIGHT + next_h
         } else if self.is_desktop_endless_active() && self.next_chapter_entry().is_some() {
             0.0
         } else if self.doc_layout_mode == DocumentLayoutMode::ContinuousVertical
@@ -130,8 +146,8 @@ impl AetherApp {
             return None;
         }
         let next_ref = self.endless_next.as_ref()?;
-        let cur_total_h = self.build_doc_layout(vp_w).total_height();
-        if self.doc_scroll_y < cur_total_h || next_ref.page_count == 0 {
+        let handoff_y = self.build_doc_layout(vp_w).total_height() + ENDLESS_DIVIDER_HEIGHT;
+        if self.doc_scroll_y < handoff_y || next_ref.page_count == 0 {
             return None;
         }
 
@@ -172,10 +188,10 @@ impl AetherApp {
 
         self.doc_page_textures = next.page_textures;
         self.doc_aspect_overrides = next.aspect_overrides;
-        self.doc_scroll_y = (self.doc_scroll_y - cur_total_h).max(0.0);
+        self.doc_scroll_y = (self.doc_scroll_y - handoff_y).max(0.0);
         self.doc_wheel_target_y = self
             .doc_wheel_target_y
-            .map(|t| (t - cur_total_h).max(0.0));
+            .map(|t| (t - handoff_y).max(0.0));
 
         let vp_h = self.doc_vp_height.max(200.0);
         let new_layout = self.build_doc_layout(vp_w);
@@ -476,6 +492,24 @@ impl AetherApp {
 
         // Hide cursor & chrome immediately while scrolling through document pages.
         self.hide_hud_and_cursor_for_reading();
+
+        // In Endless mode, scrolling up past top of current chapter smoothly opens previous chapter at its end.
+        if self.is_desktop_endless_active() && delta_px < -10.0 && self.doc_scroll_y <= 0.5 {
+            if let Some(cur_idx) = self.current_library_index {
+                if cur_idx > 0 {
+                    let prev_idx = cur_idx - 1;
+                    let t = self.open_library_index(prev_idx);
+                    let count = self.current_doc_page_count();
+                    if count > 0 {
+                        let jt = self.jump_doc_to_page(count - 1);
+                        let layout = self.build_doc_layout(eff_w);
+                        self.doc_scroll_y = self.doc_max_scroll(&layout, eff_h);
+                        return Task::batch([t, jt, self.schedule_visible_doc_pages()]);
+                    }
+                    return t;
+                }
+            }
+        }
 
         // Smooth critically-damped wheel target: eliminates sawtooth stepping jumps!
         let layout = self.build_doc_layout(eff_w);

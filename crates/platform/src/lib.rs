@@ -268,7 +268,7 @@ pub async fn open_file_dialog() -> Option<Vec<PathBuf>> {
             &[
                 "jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp", "ico", "tga", "pnm",
                 "pbm", "pgm", "ppm", "qoi", "hdr", "exr", "dds", "svg", "avif", "heic", "heif",
-                "jxl", "pdf", "cbz",
+                "jxl", "pdf", "epub", "cbz",
             ],
         )
         .add_filter(
@@ -278,6 +278,7 @@ pub async fn open_file_dialog() -> Option<Vec<PathBuf>> {
                 "hdr", "exr", "dds", "svg", "avif", "heic", "jxl",
             ],
         )
+        .add_filter("EPUB / Novels", &["epub", "pdf", "cbz"])
         .add_filter("PDF Documents", &["pdf"])
         .add_filter("Comic Book Archives (CBZ)", &["cbz"])
         .pick_files()

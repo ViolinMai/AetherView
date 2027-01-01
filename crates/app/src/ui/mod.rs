@@ -469,9 +469,9 @@ impl AetherApp {
                     let mum_label = if self.mummify_in_progress {
                         "..."
                     } else if is_mummified {
-                        "محنّط ✓"
+                        "Mummified ✓"
                     } else {
-                        "تحنيط"
+                        "Mummify"
                     };
                     right_group = right_group.push(tip(
                         button(
@@ -488,7 +488,7 @@ impl AetherApp {
                         .on_press_maybe(
                             (!self.mummify_in_progress).then_some(Message::MummifyCurrentChapter),
                         ),
-                        "تحنيط الفصل الحالي — حفظ نسخة مستقلة خارج مجلد المانجا",
+                        "Mummify current chapter — save an independent copy outside the manga folder",
                         tooltip::Position::Bottom,
                     ));
 
@@ -631,15 +631,15 @@ impl AetherApp {
         let center_counter: Element<'_, Message> = if is_endless {
             let ch_lbl = self
                 .current_chapter_entry()
-                .map(|e| Self::truncate_title(&e.title, 28))
+                .map(|e| crate::app::document::short_chapter_number_label(&e.title))
                 .unwrap_or_else(|| "Endless".into());
             container(
                 u_text(ch_lbl)
-                    .size(11)
+                    .size(12)
                     .color(p.text_primary)
                     .wrapping(Wrapping::None),
             )
-            .padding([4, 10])
+            .padding([4, 12])
             .into()
         } else if self.page_jump_editing {
             row![
@@ -684,8 +684,16 @@ impl AetherApp {
                     button(icon(IconKind::ChevronLeft, 15.0))
                         .padding([6, 9])
                         .style(icon_button_style(p))
-                        .on_press(Message::PrevItem),
-                    "Previous (←)",
+                        .on_press(if is_endless {
+                            Message::PrevChapter
+                        } else {
+                            Message::PrevItem
+                        }),
+                    if is_endless {
+                        "Previous Chapter"
+                    } else {
+                        "Previous (←)"
+                    },
                     tooltip::Position::Top,
                 ),
                 center_counter,
@@ -693,8 +701,16 @@ impl AetherApp {
                     button(icon(IconKind::ChevronRight, 15.0))
                         .padding([6, 9])
                         .style(icon_button_style(p))
-                        .on_press(Message::NextItem),
-                    "Next (→)",
+                        .on_press(if is_endless {
+                            Message::NextChapter
+                        } else {
+                            Message::NextItem
+                        }),
+                    if is_endless {
+                        "Next Chapter"
+                    } else {
+                        "Next (→)"
+                    },
                     tooltip::Position::Top,
                 ),
             ]
@@ -817,6 +833,10 @@ impl AetherApp {
                     }
                     _ => 0.7,
                 };
+                let endless_div_lbl = self
+                    .endless_next
+                    .as_ref()
+                    .map(|n| crate::app::document::short_chapter_number_label(&n.title));
                 Element::from(DocumentViewport {
                     page_count: self.current_doc_page_count(),
                     current_page: self.current_doc_page_index(),
@@ -874,6 +894,7 @@ impl AetherApp {
                         .endless_next
                         .as_ref()
                         .map(|n| &n.page_textures),
+                    endless_next_divider_label: endless_div_lbl,
                 })
             }
             ActiveContentType::Image => {

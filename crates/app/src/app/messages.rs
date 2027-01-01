@@ -23,6 +23,7 @@ pub enum ActiveContentType {
 pub enum LibraryItemKind {
     Cbz,
     Pdf,
+    Epub,
     ImageFolder,
     SubFolder,
 }
@@ -32,6 +33,7 @@ impl LibraryItemKind {
         match self {
             Self::Cbz => "CBZ",
             Self::Pdf => "PDF",
+            Self::Epub => "EPUB",
             Self::ImageFolder => "FOLDER",
             Self::SubFolder => "FOLDER",
         }

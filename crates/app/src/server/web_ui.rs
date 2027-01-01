@@ -11,12 +11,12 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <style>
 :root{color-scheme:dark;--bg:#000;--side:#18181b;--card:#242428;--hover:#303034;--sel:#404046;--text:#fff;--muted:#94949a;--accent:#0a84ff;--green:#30d158;--orange:#ff9f0a;--r:12px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;min-height:100vh;direction:ltr;overflow-x:hidden}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;min-height:100vh;direction:ltr;overflow-x:clip}
 body.pseudo-fs{overflow:hidden}
 a{color:inherit;text-decoration:none}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .app{display:flex;min-height:100vh}
-.side{width:248px;flex-shrink:0;padding:20px 14px;background:var(--side);border-right:1px solid #2c2c30;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:14px;z-index:25}
+.side{width:248px;flex-shrink:0;padding:20px 14px;background:var(--side);border-right:1px solid #2c2c30;position:fixed;top:0;left:0;bottom:0;height:100dvh;overflow-y:auto;display:flex;flex-direction:column;gap:14px;z-index:25}
 .brand{font-size:26px;font-weight:700;padding:0 8px;letter-spacing:-.02em}
 .sec-switch{display:flex;gap:4px;background:var(--card);border-radius:var(--r);padding:4px}
 .sec-switch button{flex:1;padding:7px 8px;border-radius:8px;font-size:13px;font-weight:600;color:var(--muted)}
@@ -26,7 +26,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .nav:hover{background:var(--hover)}
 .nav.active{background:var(--sel);font-weight:600}
 .nav-cnt{font-size:12px;color:var(--muted)}
-.main-wrap{flex:1;position:relative;min-width:0;overflow:hidden;background:var(--bg)}
+.main-wrap{flex:1;margin-left:248px;position:relative;min-width:0;overflow:hidden;background:var(--bg)}
 .home-bg-layer{position:fixed;left:248px;right:0;top:0;bottom:0;pointer-events:none;z-index:0;background-position:center;background-repeat:no-repeat;display:none}
 .home-bg-dim{position:absolute;inset:0;background:rgba(0,0,0,.55)}
 .main{position:relative;z-index:1;padding:26px 34px 64px;max-width:1520px;width:100%;min-width:0}
@@ -112,18 +112,18 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 .anim-down{animation:avSlideDown .22s cubic-bezier(.22,1,.36,1)}
 .anim-left{animation:avSlideLeft .22s cubic-bezier(.22,1,.36,1)}
 .anim-right{animation:avSlideRight .22s cubic-bezier(.22,1,.36,1)}
-/* Reader HUD — smooth gradient dimming scrims locked to viewport */
-.rhud-top,.rhud-bot{position:fixed;left:0;right:0;z-index:95;display:flex;align-items:center;justify-content:space-between;gap:8px;transition:transform .2s ease,opacity .2s ease;pointer-events:auto;will-change:transform}
-.rhud-top{top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 28px;padding-left:max(14px,env(safe-area-inset-left,0px));padding-right:max(14px,env(safe-area-inset-right,0px));background:linear-gradient(to bottom,rgba(0,0,0,.86),rgba(0,0,0,.46) 58%,rgba(0,0,0,0));transform:translate3d(0,0,0)}
-.rhud-bot{bottom:0;flex-direction:column;gap:8px;padding:24px 14px calc(env(safe-area-inset-bottom,0px) + 12px);padding-left:max(14px,env(safe-area-inset-left,0px));padding-right:max(14px,env(safe-area-inset-right,0px));background:linear-gradient(to top,rgba(0,0,0,.88),rgba(0,0,0,.52) 60%,rgba(0,0,0,0));transform:translate3d(0,0,0)}
+/* Reader HUD — top/bottom slide with LIVE backdrop blur from frame 1 (no opacity/transform layer suppression) */
+.rhud-top,.rhud-bot{position:fixed;left:0;right:0;z-index:95;display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:auto}
+.rhud-top{top:var(--vv-top,0px);transition:top .22s cubic-bezier(.22,1,.36,1);padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 28px;padding-left:max(14px,env(safe-area-inset-left,0px));padding-right:max(14px,env(safe-area-inset-right,0px));background:linear-gradient(to bottom,rgba(0,0,0,.86),rgba(0,0,0,.46) 58%,rgba(0,0,0,0))}
+.rhud-bot{bottom:var(--vv-bot,0px);transition:bottom .22s cubic-bezier(.22,1,.36,1);flex-direction:column;gap:8px;padding:24px 14px calc(env(safe-area-inset-bottom,0px) + 12px);padding-left:max(14px,env(safe-area-inset-left,0px));padding-right:max(14px,env(safe-area-inset-right,0px));background:linear-gradient(to top,rgba(0,0,0,.88),rgba(0,0,0,.52) 60%,rgba(0,0,0,0))}
 .rhud-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;flex-wrap:nowrap}
-.rhud-top.hide{transform:translate3d(0,-100%,0);opacity:0;pointer-events:none}
-.rhud-bot.hide{transform:translate3d(0,100%,0);opacity:0;pointer-events:none}
+.rhud-top.hide{top:calc(var(--vv-top,0px) - 130px);pointer-events:none}
+.rhud-bot.hide{bottom:calc(var(--vv-bot,0px) - 170px);pointer-events:none}
 .rhud-title{flex:1 1 auto;min-width:0;text-align:center;font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:isolate}
 .rhud-btns{display:flex;align-items:center;gap:6px;flex:0 0 auto}
 .rscrub{width:100%;height:6px;accent-color:var(--accent);cursor:pointer;margin:0}
 .rscrub.rtl{direction:rtl}
-.rbtn{background:rgba(255,255,255,.14);color:#fff;padding:7px 11px;border-radius:9px;font-size:12px;font-weight:600;backdrop-filter:blur(8px);white-space:nowrap;flex-shrink:0}
+.rbtn{background:rgba(255,255,255,.16);color:#fff;padding:7px 11px;border-radius:9px;font-size:12px;font-weight:600;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);white-space:nowrap;flex-shrink:0}
 .rbtn:hover{background:rgba(255,255,255,.24)}
 .rbtn:disabled{opacity:.35}
 .rbtn.act{background:rgba(10,132,255,.65)}
@@ -132,6 +132,8 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 .rscroll-vp.endless{scrollbar-width:none;-ms-overflow-style:none}
 .rscroll-vp.endless::-webkit-scrollbar{display:none;width:0;height:0}
 .endless-ch{width:100%;display:block}
+.endless-div{display:flex;align-items:center;gap:12px;width:100%;padding:8px 0;margin:0;color:rgba(255,255,255,.88);font-size:12px;font-weight:700;letter-spacing:.04em;user-select:none}
+.endless-div::before,.endless-div::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.55)}
 .filter-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px}
 .filter-in,.filter-sel{background:#1c1c1e;color:var(--text);border:0;border-radius:10px;padding:10px 13px;font-size:14px;outline:none}
 .filter-sel{cursor:pointer;min-width:140px}
@@ -176,7 +178,8 @@ h2{font-size:22px;font-weight:700;margin:0 0 14px;letter-spacing:-.01em;directio
 .rpaged-zoom.spread .blank-half{height:100%;flex:0 0 50%;max-width:50%}
 @media(max-width:760px){
   .app{flex-direction:column}
-  .side{width:100%;height:auto;position:sticky;top:0;z-index:25;flex-direction:row;align-items:center;padding:10px 12px;background:rgba(24,24,27,.96);backdrop-filter:blur(12px);border-right:0;border-bottom:1px solid #2c2c30;gap:10px;flex-wrap:wrap}
+  .side{width:100%;height:auto;position:sticky;top:0;left:0;bottom:auto;overflow-y:visible;z-index:25;flex-direction:row;align-items:center;padding:10px 12px;background:rgba(24,24,27,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-right:0;border-bottom:1px solid #2c2c30;gap:10px;flex-wrap:wrap}
+  .main-wrap{margin-left:0}
   .home-bg-layer{left:0}
   .brand{font-size:18px;padding:0 4px}
   .sec-switch{padding:2px}
@@ -286,13 +289,59 @@ function applyHomeBg(){
   const bg=S.home&&S.home.home_bg;
   const show=!S.reader && S.tab!=='series' && bg && bg.enabled;
   if(show){
+    const nextUrl=`url('/api/home-bg?v=${bg.v||0}')`;
+    if(layer.dataset.bgUrl!==nextUrl){
+      layer.dataset.bgUrl=nextUrl;
+      layer.style.backgroundImage=nextUrl;
+    }
     layer.style.display='block';
-    layer.style.backgroundImage=`url('/api/home-bg?v=${bg.v||0}')`;
     layer.style.backgroundSize=bg.fit||'cover';
     dim.style.background=`rgba(0,0,0,${bg.dim??0.55})`;
   } else {
     layer.style.display='none';
   }
+}
+function morphNodeChildren(parent,nextParent){
+  const curList=[...parent.childNodes];
+  const nextList=[...nextParent.childNodes];
+  const max=Math.max(curList.length,nextList.length);
+  for(let i=0;i<max;i++){
+    const a=curList[i], b=nextList[i];
+    if(!b){if(a)parent.removeChild(a);continue;}
+    if(!a){parent.appendChild(b.cloneNode(true));continue;}
+    if(a.nodeType!==b.nodeType||a.nodeName!==b.nodeName){
+      parent.replaceChild(b.cloneNode(true),a);
+      continue;
+    }
+    if(a.nodeType===3){
+      if(a.nodeValue!==b.nodeValue) a.nodeValue=b.nodeValue;
+      continue;
+    }
+    if(a.nodeType===1){
+      // Sync attributes in-place, never re-assigning identical img.src (prevents flicker!)
+      const aAttrs=[...a.attributes];
+      for(const at of aAttrs){
+        if(!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+      }
+      for(const at of [...b.attributes]){
+        if(a.tagName==='IMG'&&at.name==='src'&&a.getAttribute('src')===at.value) continue;
+        if(a.getAttribute(at.name)!==at.value) a.setAttribute(at.name,at.value);
+      }
+      if(a.tagName!=='IMG'&&a.tagName!=='INPUT'&&a.tagName!=='TEXTAREA'&&a.tagName!=='SELECT'){
+        morphNodeChildren(a,b);
+      } else if(a.tagName==='SELECT'){
+        morphNodeChildren(a,b);
+      }
+    }
+  }
+}
+function morphHtml(root,html){
+  if(!root) return;
+  if(root._lastHtml===html) return;
+  const tpl=document.createElement('template');
+  tpl.innerHTML=html;
+  morphNodeChildren(root,tpl.content);
+  root._lastHtml=html;
 }
 function setActiveNav(tab){document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));}
 function triggerViewAnim(dir){S.pendingAnim=dir||'';}
@@ -352,9 +401,6 @@ async function go(tab,fromPop){
     if(seq!==S.navSeq) return;
     S.home=await r.json();
     S.syncVer=S.home.sync_version||0;
-    if(localStorage.getItem('av_endless')===null && typeof S.home.endless_reading==='boolean'){
-      S.endless=!!S.home.endless_reading;
-    }
     applyAccent(S.home.accent_hex);
     applyHomeBg();
     if(tab==='history') await fetchHistory(true);
@@ -485,7 +531,7 @@ function render(){
     h+=`<div class="sec"><div class="sec-head"><h2>${isNovels?'Your Novels':'Your Manga'}</h2><button class="link" onclick="go('all')">See All</button></div>`;
     h+=renderSeriesGrid(secList,false);
     h+='</div>';
-    v.innerHTML=h;
+    if(v._renderedKey==='home') morphHtml(v,h); else {v._renderedKey='home';v._lastHtml=h;v.innerHTML=h;}
   } else if(S.tab==='favorites'){
     const favS=secList.filter(s=>s.is_favorite);
     const favC=(S.home.favorite_chapters||[]);
@@ -505,22 +551,23 @@ function render(){
       }
       h+='</div>';
     }
-    v.innerHTML=h;
+    if(v._renderedKey==='favorites') morphHtml(v,h); else {v._renderedKey='favorites';v._lastHtml=h;v.innerHTML=h;}
   } else if(S.tab==='all'){
-    v.innerHTML=`<h1>${isNovels?'All Novels':'All Manga'}</h1>${renderSeriesGrid(secList,false)}`;
+    const h=`<h1>${isNovels?'All Novels':'All Manga'}</h1>${renderSeriesGrid(secList,false)}`;
+    if(v._renderedKey==='all') morphHtml(v,h); else {v._renderedKey='all';v._lastHtml=h;v.innerHTML=h;}
   } else if(S.tab==='archive'){
     const archList=sectionSeries(S.home.archived||[]);
     const mumCnt=(S.mumList&&S.mumList.length)||S.home.mummified_count||0;
     let h=`<h1>Archive</h1>
     <div class="sub-tabs">
       <button class="pill ${S.archSub==='series'?'on acc':''}" onclick="setArchSub('series')">Archived Series (${archList.length})</button>
-      <button class="pill ${S.archSub==='mummified'?'on acc':''}" onclick="setArchSub('mummified')">تحنيط (${mumCnt})</button>
+      <button class="pill ${S.archSub==='mummified'?'on acc':''}" onclick="setArchSub('mummified')">Mummified (${mumCnt})</button>
     </div>`;
     if(S.archSub==='series'){
       h+=archList.length?renderSeriesGrid(archList,true):'<div class="empty">Archive is empty. Tap ⋯ → Archive Series on any work.</div>';
     } else {
       if(!S.mumList||!S.mumList.length){
-        h+='<div class="empty">لا توجد فصول محنّطة بعد. افتح أي فصل ثم اضغط ⚙ → تحنيط الفصل.</div>';
+        h+='<div class="empty">No mummified chapters yet. Open any chapter and tap ⚙ → Mummify Chapter.</div>';
       } else {
         h+='<div class="pgrid">'+S.mumList.map(ch=>`<div class="pcard">
           <button style="text-align:left;width:100%" onclick="openMummifiedReader('${esc(ch.id)}')">
@@ -531,13 +578,18 @@ function render(){
         </div>`).join('')+'</div>';
       }
     }
-    v.innerHTML=h;
+    const ak='archive:'+S.archSub;
+    if(v._renderedKey===ak) morphHtml(v,h); else {v._renderedKey=ak;v._lastHtml=h;v.innerHTML=h;}
   } else if(S.tab==='search'){
     const ql=S.q.trim().toLowerCase();
     const list=secList.filter(s=>!ql||s.name.toLowerCase().includes(ql));
+    v._renderedKey='search';
+    v._lastHtml='';
     v.innerHTML=`<h1>Search</h1><input id="sin" class="search-in" placeholder="Search…" value="${esc(S.q)}" oninput="S.q=this.value;renderSearchResults()"><div id="sres">${renderSeriesGrid(list,false)}</div>`;
     const inp=$('sin'); if(inp){inp.focus();inp.setSelectionRange(inp.value.length,inp.value.length);}
   } else if(S.tab==='history'){
+    v._renderedKey='history';
+    v._lastHtml='';
     v.innerHTML=buildHistoryViewHtml();
   } else if(S.tab==='series' && S.series){
     const s=S.series;
@@ -572,7 +624,8 @@ function render(){
       <span class="stats" id="series-stats">${shownCh.length} of ${allCh.length} shown · ${s.completed_count}/${s.total_chapters} read</span>
     </div>`;
     h+=`<div id="series-grid-wrap">${buildSeriesChaptersHtml(s,shownCh)}</div>`;
-    v.innerHTML=h;
+    const sk='series:'+s.id;
+    if(v._renderedKey===sk) morphHtml(v,h); else {v._renderedKey=sk;v._lastHtml=h;v.innerHTML=h;}
   }
   applyViewAnim();
 }
@@ -848,10 +901,10 @@ function openChapterMenu(sid,ckey,title,isDone,isFav,inProg){
 function openMumMenu(id,title){
   $('modal-root').innerHTML=`<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="sheet">
     <div class="sheet-title">${esc(title)}</div>
-    <div class="sheet-sub">محنّط (Independent Copy)</div>
+    <div class="sheet-sub">Mummified (Independent Copy)</div>
     <button class="sheet-btn acc" onclick="closeModal();openMummifiedReader('${esc(id)}')">Read<span>›</span></button>
     <a class="sheet-btn" href="/api/mummified/${esc(id)}/download" download onclick="closeModal()">Download<span>↓</span></a>
-    <button class="sheet-btn danger" onclick="deleteMummified('${esc(id)}','${esc(title)}')">Delete from تحنيط<span>🗑</span></button>
+    <button class="sheet-btn danger" onclick="deleteMummified('${esc(id)}','${esc(title)}')">Delete from Mummified<span>🗑</span></button>
     <button class="sheet-btn" onclick="closeModal()">Cancel</button>
   </div></div>`;
 }
@@ -922,36 +975,33 @@ function openReaderSettings(){
     ${S.mode==='scroll'?`<button class="rset-toggle" onclick="cycleFit();openReaderSettings()"><span>Width Fit</span><span class="sw on">${S.fitMode==='fit'?'Fit':S.fitMode==='wide'?'Wide':'Full'}</span></button>`:`
     <button class="rset-toggle" onclick="toggleDirection();openReaderSettings()"><span>Direction</span><span class="sw on">${S.dir.toUpperCase()}</span></button>
     <button class="rset-toggle" onclick="toggleSpread();openReaderSettings()"><span>Spread</span><span class="sw on">${S.spreadPref==='single'?'1P':S.spreadPref==='spread'?'2P':'Auto'}</span></button>`}
-    ${!isMum?`<button class="sheet-btn acc" onclick="mummifyCurrentChapter()"><span>${isMummifiedNow?'تحنيط الفصل (محنّط ✓)':'تحنيط الفصل الحالي'}</span><span>𓂀</span></button>
+    ${!isMum?`<button class="sheet-btn acc" onclick="mummifyCurrentChapter()"><span>${isMummifiedNow?'Mummify Chapter (Mummified ✓)':'Mummify Chapter'}</span><span>+</span></button>
     <button class="sheet-btn" onclick="markCurrentChapterUnread()"><span>Mark as Unread</span><span>↺</span></button>`:''}
     <button class="sheet-btn" onclick="openReaderHelp()"><span>Controls Guide</span><span>?</span></button>
     <button class="sheet-btn" onclick="closeModal()">Done</button>
   </div></div>`;
 }
-async function toggleEndless(){
+function toggleEndless(){
   S.endless=!S.endless;
   localStorage.setItem('av_endless',S.endless?'1':'0');
-  try{
-    await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endless_reading:S.endless})});
-  }catch(_){}
-  showToast(S.endless?'Endless Reading ON':'Endless Reading OFF');
+  showToast(S.endless?'Endless Reading ON (this device)':'Endless Reading OFF (this device)');
   openReaderSettings();
   if(S.reader && S.mode==='scroll') renderReader();
 }
 async function mummifyCurrentChapter(){
   const r=S.reader; if(!r||r.isMummified) return;
   closeModal();
-  showToast('جاري التحنيط...');
+  showToast('Mummifying...');
   try{
     const resp=await fetch('/api/mummify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:r.sid,ch_key:r.key})});
     const d=await resp.json();
     if(d&&d.ok){
       r.is_mummified=true;
-      showToast('تم تحنيط الفصل ✓');
+      showToast('Chapter Mummified ✓');
     } else {
-      showToast('فشل التحنيط');
+      showToast('Mummify failed');
     }
-  }catch(_){showToast('فشل التحنيط');}
+  }catch(_){showToast('Mummify failed');}
 }
 async function markCurrentChapterUnread(){
   const r=S.reader; if(!r||r.isMummified) return;
@@ -1369,7 +1419,7 @@ function collapseOldEndlessChapters(activeChIdx){
   if(!sc) return;
   for(let i=0;i<S.endlessChs.length;i++){
     const ch=S.endlessChs[i];
-    if(i < activeChIdx-2 && !ch.collapsed && ch.el && ch.el.isConnected){
+    if(i < activeChIdx-4 && !ch.collapsed && ch.el && ch.el.isConnected){
       const h=ch.el.offsetHeight;
       if(h>0){
         ch.collapsed=true;
@@ -1378,6 +1428,32 @@ function collapseOldEndlessChapters(activeChIdx){
         ch.el.innerHTML='';
         ch.el.style.height=h+'px';
       }
+    }
+  }
+}
+function syncEndlessHudControls(ch){
+  if(!ch) return;
+  const numLbl=ch.chapter_num||ch.title;
+  const tEl=document.querySelector('.rhud-title'); if(tEl) tEl.textContent=ch.title;
+  const bEl=$('rpage-lbl'); if(bEl) bEl.textContent=numLbl;
+  const pBtn=$('rend-prev');
+  if(pBtn){
+    if(ch.prev_key){
+      pBtn.disabled=false;
+      pBtn.onclick=()=>openReader(ch.sid,ch.prev_key);
+    } else {
+      pBtn.disabled=true;
+      pBtn.onclick=null;
+    }
+  }
+  const nBtn=$('rend-next');
+  if(nBtn){
+    if(ch.next_key){
+      nBtn.disabled=false;
+      nBtn.onclick=()=>openReader(ch.sid,ch.next_key);
+    } else {
+      nBtn.disabled=true;
+      nBtn.onclick=null;
     }
   }
 }
@@ -1397,7 +1473,8 @@ async function maybeAppendNextEndlessChapter(vp,sc,sig){
     const sec=document.createElement('section');
     sec.className='endless-ch';
     sec.dataset.chIdx=String(chIdx);
-    let html='';
+    const divLbl=info.chapter_num||info.title||'Next';
+    let html=`<div class="endless-div"><span>${esc(divLbl)}</span></div>`;
     for(let i=0;i<info.page_count;i++){
       const src=pageUrl(last.sid,enc,i);
       html+=`<img class="rscroll-img-pending" data-ch="${chIdx}" data-i="${i}" data-src="${src}" decoding="async">`;
@@ -1429,13 +1506,14 @@ async function maybeAppendNextEndlessChapter(vp,sc,sig){
 function bindEndlessScrollHandler(vp,sc,sig){
   scrollHandler=()=>{
     if(!S.reader || S.isZooming) return;
-    const mid=vp.scrollTop+vp.clientHeight*0.35;
+    const vpTop=vp.getBoundingClientRect().top;
+    const probeY=vpTop+vp.clientHeight*0.35;
     const imgs=S.endlessGlobalImgs;
     let bestG=-1;
     for(let i=0;i<imgs.length;i++){
       const im=imgs[i];
       if(!im||!im.isConnected) continue;
-      if(im.offsetTop<=mid) bestG=i; else if(bestG>=0) break;
+      if(im.getBoundingClientRect().top<=probeY) bestG=i; else if(bestG>=0) break;
     }
     if(bestG>=0){
       const activeIm=imgs[bestG];
@@ -1443,18 +1521,19 @@ function bindEndlessScrollHandler(vp,sc,sig){
       const pgIdx=Number(activeIm.dataset.i||0);
       const ch=S.endlessChs[chIdx];
       if(ch){
-        if(chIdx>S.endlessActiveChIdx){
-          for(let k=S.endlessActiveChIdx;k<chIdx;k++){
-            const prevCh=S.endlessChs[k];
-            if(prevCh && !prevCh.markedDone){
-              prevCh.markedDone=true;
-              fetch('/api/progress',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:prevCh.sid,ch_key:prevCh.key,page:Math.max(0,prevCh.page_count-1),total_pages:prevCh.page_count,completed:true,device:CLIENT_DEVICE})});
+        if(chIdx!==S.endlessActiveChIdx){
+          if(chIdx>S.endlessActiveChIdx){
+            for(let k=S.endlessActiveChIdx;k<chIdx;k++){
+              const prevCh=S.endlessChs[k];
+              if(prevCh && !prevCh.markedDone){
+                prevCh.markedDone=true;
+                fetch('/api/progress',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({series_id:prevCh.sid,ch_key:prevCh.key,page:Math.max(0,prevCh.page_count-1),total_pages:prevCh.page_count,completed:true,device:CLIENT_DEVICE})});
+              }
             }
           }
           S.endlessActiveChIdx=chIdx;
-          S.reader={...S.reader,key:ch.key,title:ch.title,page_count:ch.page_count,prev_key:ch.prev_key,next_key:ch.next_key,is_mummified:ch.is_mummified,page:pgIdx};
-          const tEl=document.querySelector('.rhud-title'); if(tEl) tEl.textContent=ch.title;
-          const bEl=$('rpage-lbl'); if(bEl) bEl.textContent=ch.title;
+          S.reader={...S.reader,key:ch.key,title:ch.title,chapter_num:ch.chapter_num,page_count:ch.page_count,prev_key:ch.prev_key,next_key:ch.next_key,is_mummified:ch.is_mummified,page:pgIdx};
+          syncEndlessHudControls(ch);
           collapseOldEndlessChapters(chIdx);
         }
         if(pgIdx!==S.reader.page){
@@ -1475,7 +1554,7 @@ function updatePageIndicators(p){
   const lbl=$('rpage-lbl');
   if(lbl){
     if(isWebEndlessActive()){
-      lbl.textContent=r.title;
+      lbl.textContent=r.chapter_num||r.title;
     } else if(S.mode==='paged' && S.slots[S.slotIdx] && S.slots[S.slotIdx].pages.length>1){
       const ps=S.slots[S.slotIdx].pages;
       lbl.textContent=`${ps[0]+1}-${ps[ps.length-1]+1} / ${r.page_count}`;
@@ -2066,11 +2145,11 @@ function bindScrollGestures(vp,sc,r,sig){
 
 if(window.visualViewport){
   const pinHud=()=>{
-    const top=$('rhud-top'), bot=$('rhud-bot');
-    if(!top||!bot||!S.reader) return;
+    if(!S.reader) return;
     const vv=window.visualViewport;
-    if(!top.classList.contains('hide')) top.style.top=vv.offsetTop+'px';
-    if(!bot.classList.contains('hide')) bot.style.bottom=Math.max(0,window.innerHeight-(vv.offsetTop+vv.height))+'px';
+    const root=document.documentElement;
+    root.style.setProperty('--vv-top',Math.max(0,vv.offsetTop)+'px');
+    root.style.setProperty('--vv-bot',Math.max(0,window.innerHeight-(vv.offsetTop+vv.height))+'px');
   };
   window.visualViewport.addEventListener('resize',pinHud);
   window.visualViewport.addEventListener('scroll',pinHud);
@@ -2131,8 +2210,12 @@ function renderReader(){
   const bot=endlessOn
     ? `<div id="rhud-bot" class="rhud-bot ${S.hud?'':'hide'}">
         <div class="rhud-bot-row">
-          <span id="rpage-lbl" style="font-size:13px;font-weight:600;color:rgba(255,255,255,.92);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:left">${esc(r.title)}</span>
-          ${midExtra}
+          <button id="rend-prev" class="rbtn" ${r.prev_key?`onclick="openReader('${esc(r.sid)}','${esc(r.prev_key)}')"`:'disabled'}>Prev</button>
+          <span id="rpage-lbl" style="flex:1;text-align:center;font-size:13px;font-weight:700;color:rgba(255,255,255,.94);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.chapter_num||r.title)}</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            ${midExtra}
+            <button id="rend-next" class="rbtn" ${r.next_key?`onclick="openReader('${esc(r.sid)}','${esc(r.next_key)}')"`:'disabled'}>Next</button>
+          </div>
         </div>
       </div>`
     : `<div id="rhud-bot" class="rhud-bot ${S.hud?'':'hide'}">

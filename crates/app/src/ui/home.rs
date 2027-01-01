@@ -1673,7 +1673,7 @@ impl AetherApp {
                     self.archive_sub_tab == ArchiveSubTab::Series,
                 ))
                 .on_press(Message::SetArchiveSubTab(ArchiveSubTab::Series)),
-            button(self.txt_med(format!("تحنيط ({mum_cnt})")).size(14))
+            button(self.txt_med(format!("Mummified ({mum_cnt})")).size(14))
                 .padding([8, 16])
                 .style(pill_toggle_style(
                     p,
@@ -1721,10 +1721,10 @@ impl AetherApp {
                         container(
                             column![
                                 icon(IconKind::Book, 36.0),
-                                self.txt_semi("لا توجد فصول محنّطة بعد")
+                                self.txt_semi("No mummified chapters yet")
                                     .size(18)
                                     .color(p.text_primary),
-                                self.txt("اضغط زر (تحنيط) أثناء قراءة أي فصل لحفظ نسخة مستقلة خارج مجلد المانجا تبقى حتى لو حذفت المجلد الأصلي.")
+                                self.txt("Click Mummify while reading any chapter to save an independent copy outside its folder so it survives deletion.")
                                     .size(14)
                                     .color(p.text_muted),
                             ]

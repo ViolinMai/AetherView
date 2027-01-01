@@ -114,7 +114,7 @@ pub fn is_under_root_or_work(dir: &Path, roots: &[PathBuf], works: &[PathBuf]) -
 fn is_manga_chapter_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|s| matches!(s.to_ascii_lowercase().as_str(), "cbz" | "pdf"))
+        .map(|s| matches!(s.to_ascii_lowercase().as_str(), "cbz" | "pdf" | "epub"))
         .unwrap_or(false)
 }
 

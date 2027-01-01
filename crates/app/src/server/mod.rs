@@ -449,7 +449,7 @@ fn register_folder_tree(
                                 .and_then(|x| x.to_str())
                                 .map(|s| s.to_ascii_lowercase())
                                 .as_deref(),
-                            Some("cbz") | Some("pdf")
+                            Some("cbz") | Some("pdf") | Some("epub")
                         )
                 })
             })
@@ -1170,8 +1170,11 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                 .ok()
                 .flatten();
                 if let Some((fp, fname, cleanup)) = file_opt {
-                    let ctype = if fname.to_ascii_lowercase().ends_with(".pdf") {
+                    let lc = fname.to_ascii_lowercase();
+                    let ctype = if lc.ends_with(".pdf") {
                         "application/pdf"
+                    } else if lc.ends_with(".epub") {
+                        "application/epub+zip"
                     } else {
                         "application/vnd.comicbook+zip"
                     };
@@ -1304,8 +1307,11 @@ async fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                 .flatten();
 
                 if let Some((fp, fname, cleanup)) = file_opt {
-                    let ctype = if fname.to_ascii_lowercase().ends_with(".pdf") {
+                    let lc = fname.to_ascii_lowercase();
+                    let ctype = if lc.ends_with(".pdf") {
                         "application/pdf"
+                    } else if lc.ends_with(".epub") {
+                        "application/epub+zip"
                     } else {
                         "application/vnd.comicbook+zip"
                     };
@@ -1422,6 +1428,28 @@ fn compute_sync_version() -> u64 {
         }
     }
     max_ms
+}
+
+fn compute_home_bg_version(cfg: &AppConfig) -> String {
+    let mut hasher = Sha256::new();
+    if let Some(p) = &cfg.home_bg_image_path {
+        hasher.update(p.to_string_lossy().as_bytes());
+        if let Ok(m) = fs::metadata(p).and_then(|m| m.modified()) {
+            let ms = m
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            hasher.update(ms.to_le_bytes());
+        }
+    }
+    hasher.update(cfg.home_bg_blur.to_bits().to_le_bytes());
+    hasher.update(cfg.home_bg_dim.to_bits().to_le_bytes());
+    hasher.update([cfg.home_bg_fit as u8]);
+    for c in cfg.home_bg_crop {
+        hasher.update(c.to_bits().to_le_bytes());
+    }
+    let hex = format!("{:x}", hasher.finalize());
+    hex[..12].to_string()
 }
 
 fn render_home_bg_jpeg(state: &ServerState) -> Option<Vec<u8>> {
@@ -1672,7 +1700,7 @@ fn build_home_json(state: &ServerState) -> Value {
             aether_core::HomeBgFitMode::Contain => "contain",
             aether_core::HomeBgFitMode::Fill => "100% 100%",
         },
-        "v": compute_sync_version(),
+        "v": compute_home_bg_version(&snap.cfg),
     });
 
     json!({
@@ -2305,6 +2333,13 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
         .unwrap_or(false)
     {
         (CbzDocument::open(&fp).ok()?.page_count(), "cbz")
+    } else if fp
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|s| s.eq_ignore_ascii_case("epub"))
+        .unwrap_or(false)
+    {
+        (PdfDocumentHandle::open(&fp).ok()?.page_count(), "epub")
     } else {
         (PdfDocumentHandle::open(&fp).ok()?.page_count(), "pdf")
     };
@@ -2315,11 +2350,18 @@ fn build_read_info_json(sid: &str, ch_key: &str, state: &ServerState) -> Option<
         .map(|e| e.chapter_key.clone());
     let next_key = readable.get(pos + 1).map(|e| e.chapter_key.clone());
 
+    let (ext_vol, ext_ch) = aether_core::extract_volume_and_chapter_numbers(&entry.title);
+    let chapter_num = ext_ch.or(ext_vol).unwrap_or_else(|| {
+        let b = extract_chapter_badge(&entry.title, pos + 1);
+        b.strip_prefix('#').unwrap_or(&b).to_string()
+    });
+
     let mum_store = aether_core::MummifiedStore::load();
     let is_mummified = mum_store.is_path_mummified(&fp);
 
     Some(json!({
         "title": entry.title,
+        "chapter_num": chapter_num,
         "series_name": series_name,
         "page_count": page_count,
         "page": entry.saved_page.unwrap_or(0).min(page_count.saturating_sub(1)),
@@ -2576,6 +2618,13 @@ fn handle_mummify_post(
         .unwrap_or(false)
     {
         ("cbz", CbzDocument::open(&fp).map(|d| d.page_count()).unwrap_or(0))
+    } else if fp
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|s| s.eq_ignore_ascii_case("epub"))
+        .unwrap_or(false)
+    {
+        ("epub", PdfDocumentHandle::open(&fp).map(|d| d.page_count()).unwrap_or(0))
     } else {
         ("pdf", PdfDocumentHandle::open(&fp).map(|d| d.page_count()).unwrap_or(0))
     };

@@ -424,6 +424,13 @@ impl AetherApp {
                     "images"
                 } else if self.content_type == ActiveContentType::Cbz {
                     "cbz"
+                } else if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("epub"))
+                    .unwrap_or(false)
+                {
+                    "epub"
                 } else {
                     "pdf"
                 }
@@ -432,7 +439,7 @@ impl AetherApp {
                 let img_eng = self.image_engine.clone();
                 let kind = super::library::library_item_kind_for_path(&path);
                 self.mummify_in_progress = true;
-                self.mummify_status = Some("جاري التحنيط...".into());
+                self.mummify_status = Some("Mummifying...".into());
 
                 Task::perform(
                     async move {
@@ -470,13 +477,13 @@ impl AetherApp {
                 match res {
                     Ok(ch) => {
                         self.mummified_store = aether_core::MummifiedStore::load();
-                        let msg = format!("تم تحنيط \"{}\"", ch.chapter_title);
+                        let msg = format!("Mummified \"{}\"", ch.chapter_title);
                         self.mummify_status = Some(msg.clone());
                         self.status_message = msg;
                         return self.schedule_mummified_covers();
                     }
                     Err(e) => {
-                        self.mummify_status = Some(format!("فشل التحنيط: {e}"));
+                        self.mummify_status = Some(format!("Mummify failed: {e}"));
                         self.error_banner = Some(format!("Mummify failed: {e}"));
                     }
                 }
@@ -490,7 +497,7 @@ impl AetherApp {
                         self.trigger_slide_transition(180.0, 0.0);
                         return self.load_path_command(stored);
                     }
-                    self.error_banner = Some("الملف المحنّط غير موجود على القرص.".into());
+                    self.error_banner = Some("Mummified file missing on disk.".into());
                 }
                 Task::none()
             }
@@ -498,7 +505,7 @@ impl AetherApp {
                 match self.mummified_store.remove_mummified(&id) {
                     Ok(_) => {
                         self.mummified_covers.remove(&id);
-                        self.status_message = "تم حذف الفصل المحنّط.".into();
+                        self.status_message = "Deleted mummified chapter.".into();
                     }
                     Err(e) => {
                         self.error_banner = Some(format!("Failed to delete mummified chapter: {e}"));
@@ -3119,7 +3126,7 @@ impl AetherApp {
         }
 
         match FormatRegistry::detect(&path, &header) {
-            Some(DetectedFormat::Pdf) => match PdfDocumentHandle::open(&path) {
+            Some(DetectedFormat::Pdf) | Some(DetectedFormat::Epub) => match PdfDocumentHandle::open(&path) {
                 Ok(doc) => {
                     self.discover_sibling_chapters(&path);
                     self.reset_document_view_state();

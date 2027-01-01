@@ -67,6 +67,7 @@ pub fn scan_library_entries(
                 .unwrap_or_default();
             // Keep full filename when extension is missing or numeric (e.g. `فصل النخبة--- المجلد 4.5` PDF!)
             let display_title = if (doc_kind == LibraryItemKind::Pdf && ext_lc == "pdf")
+                || (doc_kind == LibraryItemKind::Epub && ext_lc == "epub")
                 || (doc_kind == LibraryItemKind::Cbz && ext_lc == "cbz")
             {
                 path.file_stem()
@@ -212,6 +213,9 @@ pub fn detect_doc_kind_for_file(path: &Path) -> Option<LibraryItemKind> {
     }
     if ext == "pdf" {
         return Some(LibraryItemKind::Pdf);
+    }
+    if ext == "epub" {
+        return Some(LibraryItemKind::Epub);
     }
     // Only sniff magic bytes when extension is empty or purely numeric (never touch .jpg/.mkv/.txt/etc.)
     if !ext.is_empty() && !ext.bytes().all(|b| b.is_ascii_digit()) {
@@ -488,7 +492,7 @@ pub fn decode_library_cover_cached(
         LibraryItemKind::Cbz => {
             CbzDocument::decode_cover_thumbnail(path, COVER_THUMB_W, engine).ok()
         }
-        LibraryItemKind::Pdf => {
+        LibraryItemKind::Pdf | LibraryItemKind::Epub => {
             let key = ImageCacheSystem::compute_file_key(path);
             if let Some(hit) = engine.cache.get_or_load_disk_thumbnail(&key, COVER_THUMB_W) {
                 return Some(hit);
@@ -1888,7 +1892,10 @@ impl AetherApp {
                 self.trigger_slide_transition(180.0, 0.0);
                 self.open_library_folder(&entry.path)
             }
-            LibraryItemKind::Cbz | LibraryItemKind::Pdf | LibraryItemKind::ImageFolder => {
+            LibraryItemKind::Cbz
+            | LibraryItemKind::Pdf
+            | LibraryItemKind::Epub
+            | LibraryItemKind::ImageFolder => {
                 self.load_path_command(entry.path)
             }
         }
@@ -2264,15 +2271,17 @@ mod tests {
         fs::write(tmp.join("Chapter 10/01.jpg"), b"").unwrap();
         fs::write(tmp.join("Chapter 2.cbz"), b"").unwrap();
         fs::write(tmp.join("Chapter 1.pdf"), b"").unwrap();
+        fs::write(tmp.join("Chapter 11.epub"), b"").unwrap();
 
         let cfg = AppConfig::default();
         let tracker = LibraryTracker::default();
         let items = scan_library_entries(&tmp, &cfg, &tracker);
         let names: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
-        assert_eq!(names, vec!["Chapter 1", "Chapter 2", "Chapter 10"]);
+        assert_eq!(names, vec!["Chapter 1", "Chapter 2", "Chapter 10", "Chapter 11"]);
         assert_eq!(items[0].kind, LibraryItemKind::Pdf);
         assert_eq!(items[1].kind, LibraryItemKind::Cbz);
         assert_eq!(items[2].kind, LibraryItemKind::ImageFolder);
+        assert_eq!(items[3].kind, LibraryItemKind::Epub);
 
         let _ = fs::remove_dir_all(&tmp);
     }
